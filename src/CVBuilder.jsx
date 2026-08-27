@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import {
   Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Download, Upload,
   Save, Copy, Pencil, X, AlertTriangle, Info, Printer, FileJson, FileText,
-  RotateCcw, Check, Layers, PanelLeft, Eye, Minus,
+  RotateCcw, Check, Layers, PanelLeft, Eye, Minus, Folder, FolderPlus,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -884,12 +884,31 @@ const MINI_EXAMPLE = `{
 }`;
 
 /* ------------------------------------------------------------------ */
+/*  Template grouping                                                   */
+/* ------------------------------------------------------------------ */
+
+/* Folders in creation order, then everything that is not in one. A folder is a
+   label on a template rather than a container that owns it, so a template
+   pointing at a folder that no longer exists simply falls back to loose rather
+   than disappearing from the list. The trailing loose group is dropped when it
+   is empty and folders exist, so a fully filed workspace has no stray heading. */
+function groupTemplates(templates, folders) {
+  const buckets = new Map(folders.map((f) => [f.id, []]));
+  const loose = [];
+  templates.forEach((t) => (buckets.get(t.folderId) || loose).push(t));
+  const out = folders.map((f) => ({ folder: f, items: buckets.get(f.id) }));
+  if (loose.length || !folders.length) out.push({ folder: null, items: loose });
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
 export default function CVBuilder() {
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
   const [templates, setTemplates] = useState([]);
+  const [folders, setFolders] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [ready, setReady] = useState(false);
@@ -903,7 +922,10 @@ export default function CVBuilder() {
   const [confirm, setConfirm] = useState(null);
   const [showGuide, setShowGuide] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
-  const [renaming, setRenaming] = useState(null);
+  // Folder groups start collapsed and stay however you leave them for the
+  // session. Not persisted: which folders you had open is not worth a write.
+  const [openFolders, setOpenFolders] = useState({});
+  const [naming, setNaming] = useState(null);
   const [nameDraft, setNameDraft] = useState("");
   const [importReport, setImportReport] = useState(null);
   const [jsonText, setJsonText] = useState("");
@@ -921,16 +943,21 @@ export default function CVBuilder() {
       const saved = await storage.get(STORAGE_KEY);
       if (cancelled) return;
       if (saved && Array.isArray(saved.templates) && saved.templates.length) {
-        setTemplates(saved.templates);
-        const active = saved.templates.find((t) => t.id === saved.activeId) || saved.templates[0];
+        // Workspaces saved before folders existed have neither key, so fill
+        // both in rather than special casing them everywhere downstream.
+        const list = saved.templates.map((t) => ({ ...t, folderId: t.folderId ?? null }));
+        setTemplates(list);
+        setFolders(Array.isArray(saved.folders) ? saved.folders : []);
+        const active = list.find((t) => t.id === saved.activeId) || list[0];
         setActiveId(active.id);
         setData(normalizeCV(active.data));
       } else {
-        const first = { id: uid(), name: "Full Stack Developer - Main CV", updatedAt: Date.now(), data: normalizeCV(DEFAULT_DATA) };
+        const first = { id: uid(), name: "Full Stack Developer - Main CV", folderId: null, updatedAt: Date.now(), data: normalizeCV(DEFAULT_DATA) };
         setTemplates([first]);
+        setFolders([]);
         setActiveId(first.id);
         setData(first.data);
-        const ok = await storage.set(STORAGE_KEY, { activeId: first.id, templates: [first] });
+        const ok = await storage.set(STORAGE_KEY, { activeId: first.id, templates: [first], folders: [] });
         if (!ok && !cancelled) setPersistent(false);
       }
       setReady(true);
@@ -944,8 +971,11 @@ export default function CVBuilder() {
   }, []);
 
   /* ---------- persistence ---------- */
-  const persist = useCallback(async (list, active) => {
-    const ok = await storage.set(STORAGE_KEY, { activeId: active, templates: list });
+  // Callers pass the whole workspace explicitly rather than leaning on the
+  // closure, so a stale templates or folders array can never overwrite a fresh
+  // one when two updates land in the same tick.
+  const persist = useCallback(async (list, active, folderList) => {
+    const ok = await storage.set(STORAGE_KEY, { activeId: active, templates: list, folders: folderList });
     setPersistent(ok);
     return ok;
   }, []);
@@ -955,9 +985,9 @@ export default function CVBuilder() {
     const list = templates.map((t) => (t.id === activeId ? { ...t, data, updatedAt: Date.now() } : t));
     setTemplates(list);
     setDirty(false);
-    const ok = await persist(list, activeId);
+    const ok = await persist(list, activeId, folders);
     flash(ok ? "Saved" : "Saved for this session only", ok ? "ok" : "warn");
-  }, [activeId, templates, data, persist, flash]);
+  }, [activeId, templates, folders, data, persist, flash]);
 
   /* ---------- page count measurement ---------- */
   useEffect(() => {
@@ -1017,7 +1047,7 @@ export default function CVBuilder() {
       setActiveId(id);
       setData(normalizeCV(t.data));
       setDirty(false);
-      persist(templates, id);
+      persist(templates, id, folders);
       setShowTemplates(false);
     };
     if (dirty) {
@@ -1031,29 +1061,33 @@ export default function CVBuilder() {
     } else go();
   };
 
-  const createTemplate = async (name, seed) => {
-    const t = { id: uid(), name: name.trim() || "Untitled CV", updatedAt: Date.now(), data: normalizeCV(seed) };
+  // A new template lands in the folder you are already working in, which is
+  // almost always where you want it. Pass folderId to override.
+  const createTemplate = async (name, seed, folderId) => {
+    const inherited = folderId !== undefined ? folderId : (templates.find((t) => t.id === activeId)?.folderId ?? null);
+    const t = { id: uid(), name: name.trim() || "Untitled CV", folderId: inherited, updatedAt: Date.now(), data: normalizeCV(seed) };
     const list = [...templates, t];
     setTemplates(list);
     setActiveId(t.id);
     setData(t.data);
     setDirty(false);
-    await persist(list, t.id);
+    await persist(list, t.id, folders);
     flash(`Created "${t.name}"`);
   };
 
   const duplicateTemplate = async (id) => {
     const t = templates.find((x) => x.id === id);
     if (!t) return;
-    await createTemplate(`${t.name} (copy)`, t.data);
+    await createTemplate(`${t.name} (copy)`, t.data, t.folderId ?? null);
   };
 
-  const renameTemplate = async () => {
-    const list = templates.map((t) => (t.id === renaming ? { ...t, name: nameDraft.trim() || t.name } : t));
+  const moveTemplate = async (id, folderId) => {
+    const target = folderId || null;
+    const list = templates.map((t) => (t.id === id ? { ...t, folderId: target } : t));
     setTemplates(list);
-    await persist(list, activeId);
-    setRenaming(null);
-    flash("Renamed");
+    await persist(list, activeId, folders);
+    const f = folders.find((x) => x.id === target);
+    flash(f ? `Moved to "${f.name}"` : "Moved out of folders");
   };
 
   const deleteTemplate = (id) => {
@@ -1073,11 +1107,62 @@ export default function CVBuilder() {
         setTemplates(list);
         setActiveId(nextActive);
         if (id === activeId) { setData(normalizeCV(list[0].data)); setDirty(false); }
-        await persist(list, nextActive);
+        await persist(list, nextActive, folders);
         flash("Template deleted");
       },
     });
   };
+
+  /* ---------- folders ---------- */
+  /* A folder is a label on the template, not a container that owns it, so
+     deleting one never takes a CV with it. */
+  const deleteFolder = (id) => {
+    const f = folders.find((x) => x.id === id);
+    const n = templates.filter((t) => t.folderId === id).length;
+    setConfirm({
+      title: `Delete folder "${f?.name}"?`,
+      body: n
+        ? `${n} ${n === 1 ? "template moves" : "templates move"} out of folders and stay in your workspace. Only the folder itself is removed.`
+        : "The folder is empty, so nothing else changes.",
+      confirmLabel: "Delete folder",
+      danger: true,
+      onYes: async () => {
+        const nextFolders = folders.filter((x) => x.id !== id);
+        const list = templates.map((t) => (t.folderId === id ? { ...t, folderId: null } : t));
+        setFolders(nextFolders);
+        setTemplates(list);
+        await persist(list, activeId, nextFolders);
+        flash("Folder deleted");
+      },
+    });
+  };
+
+  /* ---------- naming (templates and folders share one prompt) ---------- */
+  const askName = (cfg, current = "") => { setNameDraft(current); setNaming(cfg); };
+
+  const submitName = async () => {
+    const name = nameDraft.trim();
+    if (!naming || !name) { setNaming(null); return; }
+    if (naming.kind === "template") {
+      const list = templates.map((t) => (t.id === naming.id ? { ...t, name } : t));
+      setTemplates(list);
+      await persist(list, activeId, folders);
+      flash("Renamed");
+    } else if (naming.kind === "folder-new") {
+      const next = [...folders, { id: uid(), name, createdAt: Date.now() }];
+      setFolders(next);
+      await persist(templates, activeId, next);
+      flash(`Folder "${name}" created`);
+    } else if (naming.kind === "folder-rename") {
+      const next = folders.map((f) => (f.id === naming.id ? { ...f, name } : f));
+      setFolders(next);
+      await persist(templates, activeId, next);
+      flash("Folder renamed");
+    }
+    setNaming(null);
+  };
+
+  const grouped = useMemo(() => groupTemplates(templates, folders), [templates, folders]);
 
   /* ---------- JSON ---------- */
   const applyImport = (raw) => {
@@ -1116,7 +1201,10 @@ export default function CVBuilder() {
     flash("JSON exported");
   };
 
-  const activeName = templates.find((t) => t.id === activeId)?.name || "Untitled CV";
+  const activeTemplate = templates.find((t) => t.id === activeId);
+  const activeName = activeTemplate?.name || "Untitled CV";
+  const activeFolder = folders.find((f) => f.id === activeTemplate?.folderId);
+  const renameActive = () => askName({ kind: "template", id: activeId, title: "Rename template", label: "Template name" }, activeName);
 
   /* ---------- print ---------- */
   const printPDF = () => {
@@ -1172,10 +1260,17 @@ export default function CVBuilder() {
           className="flex items-center gap-2 min-w-0 rounded-md border border-stone-300 px-2.5 py-1.5 text-sm hover:bg-stone-50 max-w-[46vw] sm:max-w-xs"
         >
           <Layers size={14} className="text-stone-500 shrink-0" />
+          {activeFolder && (
+            <span className="hidden md:inline shrink-0 text-stone-500 max-w-[9rem] truncate">{activeFolder.name} /</span>
+          )}
           <span className="truncate">{activeName}</span>
           {dirty && <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: C.accent }} title="Unsaved changes" />}
           <ChevronDown size={14} className="text-stone-400 shrink-0" />
         </button>
+
+        <Btn size="icon" variant="outline" onClick={renameActive} aria-label="Rename this template" title="Rename this template">
+          <Pencil size={14} />
+        </Btn>
 
         <div className="flex-1" />
 
@@ -1317,24 +1412,105 @@ export default function CVBuilder() {
       )}
 
       {/* ---------- Templates modal ---------- */}
-      <Modal open={showTemplates} title="Templates" onClose={() => setShowTemplates(false)}>
-        <div className="space-y-1.5 mb-4">
-          {templates.map((t) => (
-            <div
-              key={t.id}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${t.id === activeId ? "border-stone-400 bg-stone-50" : "border-stone-200"}`}
-            >
-              <button onClick={() => switchTemplate(t.id)} className="flex-1 text-left min-w-0">
-                <div className="text-sm font-medium text-stone-900 truncate">{t.name}</div>
-                <div className="text-[11px] text-stone-500">
-                  {t.id === activeId ? "Open now" : `Saved ${new Date(t.updatedAt).toLocaleDateString()}`}
+      <Modal open={showTemplates} title="Templates" onClose={() => setShowTemplates(false)} wide>
+        <div className="flex items-center gap-2 mb-3">
+          <p className="flex-1 text-[11px] text-stone-500">
+            Folders are labels, not containers. Deleting one never deletes the CVs inside it.
+          </p>
+          <Btn
+            variant="outline"
+            size="sm"
+            onClick={() => askName({ kind: "folder-new", title: "New folder", label: "Folder name" })}
+          >
+            <FolderPlus size={14} /> New folder
+          </Btn>
+        </div>
+
+        <div className="space-y-2 mb-4">
+          {grouped.map(({ folder, items }) => {
+            const key = folder ? folder.id : "loose";
+            const open = !!openFolders[key];
+            const holdsActive = items.some((t) => t.id === activeId);
+            return (
+              <div key={key} className="rounded-lg border border-stone-200 overflow-hidden">
+                <div className="flex items-center gap-1 pr-2 bg-stone-50">
+                  <button
+                    onClick={() => setOpenFolders((o) => ({ ...o, [key]: !o[key] }))}
+                    className="flex items-center gap-1.5 flex-1 min-w-0 px-2.5 py-2 text-left hover:bg-stone-100 focus:outline-none focus-visible:bg-stone-100"
+                    aria-expanded={open}
+                  >
+                    <ChevronRight size={14} className={`text-stone-400 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+                    <Folder size={13} className={`shrink-0 ${folder ? "text-stone-500" : "text-stone-300"}`} />
+                    <span className={`text-xs font-semibold truncate ${folder ? "text-stone-700" : "text-stone-400"}`}>
+                      {folder ? folder.name : "No folder"}
+                    </span>
+                    <span className="text-[11px] text-stone-400 tabular-nums shrink-0">({items.length})</span>
+                    {/* Groups are collapsed on open, so flag the one holding the
+                        current CV rather than making you expand each to find it. */}
+                    {holdsActive && !open && (
+                      <span
+                        className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{ background: C.accentSoft, color: C.accent }}
+                      >
+                        Open now
+                      </span>
+                    )}
+                  </button>
+                  {folder && (
+                    <>
+                      <Btn
+                        size="icon"
+                        onClick={() => askName({ kind: "folder-rename", id: folder.id, title: "Rename folder", label: "Folder name" }, folder.name)}
+                        aria-label={`Rename folder ${folder.name}`}
+                      >
+                        <Pencil size={12} />
+                      </Btn>
+                      <Btn size="icon" onClick={() => deleteFolder(folder.id)} aria-label={`Delete folder ${folder.name}`} className="hover:text-red-700 hover:bg-red-50">
+                        <Trash2 size={12} />
+                      </Btn>
+                    </>
+                  )}
                 </div>
-              </button>
-              <Btn size="icon" onClick={() => { setRenaming(t.id); setNameDraft(t.name); }} aria-label="Rename"><Pencil size={13} /></Btn>
-              <Btn size="icon" onClick={() => duplicateTemplate(t.id)} aria-label="Duplicate"><Copy size={13} /></Btn>
-              <Btn size="icon" onClick={() => deleteTemplate(t.id)} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={13} /></Btn>
-            </div>
-          ))}
+
+                {open && (
+                  <div className="border-t border-stone-200 p-2 space-y-1.5">
+                    {items.length === 0 ? (
+                      <p className="text-[11px] text-stone-400 italic px-1.5 py-1">
+                        Empty. Move a template here with the folder dropdown on its row.
+                      </p>
+                    ) : (
+                      items.map((t) => (
+                        <div
+                          key={t.id}
+                          className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${t.id === activeId ? "border-stone-400 bg-stone-50" : "border-stone-200"}`}
+                        >
+                          <button onClick={() => switchTemplate(t.id)} className="flex-1 text-left min-w-0">
+                            <div className="text-sm font-medium text-stone-900 truncate">{t.name}</div>
+                            <div className="text-[11px] text-stone-500">
+                              {t.id === activeId ? "Open now" : `Saved ${new Date(t.updatedAt).toLocaleDateString()}`}
+                            </div>
+                          </button>
+                          <select
+                            value={t.folderId || ""}
+                            onChange={(e) => moveTemplate(t.id, e.target.value)}
+                            aria-label={`Move ${t.name} to a folder`}
+                            title="Move to folder"
+                            className="shrink-0 max-w-[9rem] rounded-md border border-stone-300 bg-white px-1.5 py-1 text-xs text-stone-600 cursor-pointer focus:outline-none focus:border-stone-500"
+                          >
+                            <option value="">No folder</option>
+                            {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                          </select>
+                          <Btn size="icon" onClick={() => askName({ kind: "template", id: t.id, title: "Rename template", label: "Template name" }, t.name)} aria-label="Rename"><Pencil size={13} /></Btn>
+                          <Btn size="icon" onClick={() => duplicateTemplate(t.id)} aria-label="Duplicate"><Copy size={13} /></Btn>
+                          <Btn size="icon" onClick={() => deleteTemplate(t.id)} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={13} /></Btn>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap gap-2 pt-3 border-t border-stone-200">
@@ -1356,20 +1532,22 @@ export default function CVBuilder() {
         )}
       </Modal>
 
-      {/* ---------- Rename modal ---------- */}
-      <Modal open={!!renaming} title="Rename template" onClose={() => setRenaming(null)}>
-        <Field label="Template name">
+      {/* ---------- Name modal (rename a template, add or rename a folder) ---------- */}
+      <Modal open={!!naming} title={naming?.title || ""} onClose={() => setNaming(null)}>
+        <Field label={naming?.label || "Name"}>
           <Text
             value={nameDraft}
             autoFocus
             onChange={(e) => setNameDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && renameTemplate()}
-            placeholder="Frontend Developer - UK applications"
+            onKeyDown={(e) => e.key === "Enter" && submitName()}
+            placeholder={naming?.kind === "template" ? "Frontend Developer - UK applications" : "UK applications"}
           />
         </Field>
         <div className="flex justify-end gap-2">
-          <Btn variant="outline" onClick={() => setRenaming(null)}>Cancel</Btn>
-          <Btn variant="primary" onClick={renameTemplate}>Save name</Btn>
+          <Btn variant="outline" onClick={() => setNaming(null)}>Cancel</Btn>
+          <Btn variant="primary" onClick={submitName} disabled={!nameDraft.trim()}>
+            {naming?.kind === "folder-new" ? "Create folder" : "Save name"}
+          </Btn>
         </div>
       </Modal>
 

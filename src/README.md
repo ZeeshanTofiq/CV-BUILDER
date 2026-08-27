@@ -150,6 +150,43 @@ so a React focused version and a UK version can differ in text size and header a
 Switching away with unsaved edits prompts first. Deleting the last template leaves a blank
 one behind rather than an empty picker.
 
+The pencil beside the template name in the header renames the open template without going
+through the Templates modal, which is the one template action you reach for mid-edit.
+
+**Folders.** A folder is a label on a template, not a container that owns it: `folderId` is a
+field on the template and `folders` is a flat sibling list in the workspace. Two things follow
+from that, both deliberate:
+
+- Deleting a folder never deletes a CV. Its templates lose their `folderId` and reappear under
+  No folder, and the confirm dialog says how many will move.
+- A template pointing at a folder that no longer exists falls back to No folder rather than
+  vanishing from the list. `groupTemplates` is the single pure function responsible, and it is
+  written so that every template in equals a template out, whatever the folder state.
+
+New folders come from New folder in the Templates modal. Moving a template is the folder
+dropdown on its row. A new template inherits the folder of the one you were working in, and a
+duplicate stays beside its source, since that is where you almost always want them.
+
+Every group is an accordion and every one starts collapsed, No folder included, so the modal
+opens as a short list of folder names and counts however many CVs the workspace holds. A
+collapsed group renders none of its rows at all rather than hiding them with CSS. Expanded
+state lives in component state, not storage: it survives closing and reopening the modal
+during a session and resets on reload, which is what makes collapsed-by-default hold.
+
+Because nothing is open on arrival, the group holding the current CV carries an *Open now*
+chip on its header, so you can see where you are without expanding each folder to look. The
+chip drops away once that group is expanded, since the row inside already says the same thing.
+
+Folders are display grouping only. They do not appear in the exported JSON, which is a single
+CV rather than the workspace, and they never touch the rendered document.
+
+**Workspace shape.** One key in storage, `cvbuilder:v1:workspace`, holding
+`{ activeId, templates, folders }`. Workspaces saved before folders existed have neither
+`folders` nor `folderId`; both are filled in on load, so an older workspace opens without
+migration. Every write passes the whole workspace explicitly rather than reading it back out
+of a closure, so two updates landing in the same tick cannot overwrite each other with stale
+arrays.
+
 **Reordering.** Up and down buttons rather than drag and drop. They work on touch, they
 work with a keyboard, and they do not need a drag library.
 
