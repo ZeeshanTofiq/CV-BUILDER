@@ -87,7 +87,9 @@ In the print dialog, pick "Save as PDF", leave margins on Default, and switch of
 and footers. Everything else is already handled by the stylesheet.
 
 If a CV lands slightly over a page boundary, open Page layout in the left panel and nudge
-Text size down a few percent. The page count readout above the preview updates live.
+Text size down a few percent, or pull Section spacing back. Switching Technical skills layout
+to Inline label also reclaims the left gutter. The page count readout above the preview
+updates live.
 
 ## JSON schema
 
@@ -154,6 +156,40 @@ work with a keyboard, and they do not need a drag library.
 **Header alignment.** The reference PDF's text extraction does not preserve alignment, so
 Page layout offers left and center. Left is the default. Flip it if the original is
 centered.
+
+**Contact line.** Email, phone and location share one line, separated by pipes. Location is
+optional and simply drops out of the join when empty, so the header stays the same depth
+whether or not it is filled in.
+
+**Section spacing.** A multiplier on the gap above every section heading, driven by the
+`--gap` custom property on `.cv-root` and applied in the same `calc()` as the font scale, so
+the two compose rather than fight. Range 40% to 250%. This is the first knob to reach for
+when a CV overruns by a few lines: it buys back space without shrinking the type.
+
+**Technical skills layout.** Four forms, picked from a dropdown in Page layout:
+
+| Value | Layout |
+|---|---|
+| `columns` | Category in a fixed 27% left gutter. The default. |
+| `ruled` | The same two columns with a hairline under each row. |
+| `inline` | `Category: skills` on one flowing line. Narrowest, best for long skill lists. |
+| `bullets` | A bulleted list, matching the bullets used elsewhere on the page. |
+
+All four render from the same `skills` array, so switching between them never touches the
+data. `SkillsBlock` in `CVBuilder.jsx` holds all four; `SKILL_STYLES` near the top is the one
+list that drives the dropdown, the validator and the JSON guide.
+
+**Entry meta.** One `.cv-meta` class carries the secondary half of an entry heading: a job's
+role and dates after the company, a project's role and description after the project name.
+Grey, italic and normal weight, so it reads as secondary even inside a bold heading and the
+company or project name is what the eye lands on when scanning. Grey via `color` rather than a
+background, so it survives a print dialog with background graphics off. Markdown `**bold**`
+still bolds inside it, because `.cv-root strong` targets the element rather than inheriting.
+
+**List markers.** Tailwind's preflight sets `list-style: none` on every `ul`, which strips the
+markers from the experience, project, AI and bulleted-skills lists. `.cv-list` sets
+`list-style: disc outside` explicitly to put them back. Worth remembering if a future list
+loses its dots: the reset is upstream, not in this file.
 
 **Keyboard.** `Cmd/Ctrl + S` saves the current template. `Cmd/Ctrl + P` opens the PDF
 dialog.

@@ -104,6 +104,17 @@ const mdPlain = (s) =>
 
 const MD_HINT = "Markdown: **bold**, *italic*, `code`, [text](url).";
 
+/* How the Technical Skills block is laid out. The two column forms keep the
+   category in a fixed left gutter; the other two give the whole width back to
+   the skill list, which is what you want when the categories are short and the
+   lists are long. */
+const SKILL_STYLES = [
+  ["columns", "Two columns", "Category in a fixed left gutter."],
+  ["ruled", "Two columns, ruled", "Same, with a hairline under each row."],
+  ["inline", "Inline label", "Category and skills on one flowing line. Narrowest."],
+  ["bullets", "Bulleted list", "Matches the bullets used elsewhere on the page."],
+];
+
 /* ------------------------------------------------------------------ */
 /*  Default data (mirrors the reference CV)                            */
 /* ------------------------------------------------------------------ */
@@ -113,6 +124,8 @@ const DEFAULT_DATA = {
   "settings": {
     "headerAlign": "left",
     "fontScale": 1,
+    "sectionGap": 1,
+    "skillsStyle": "columns",
     "accentRule": true
   },
   "personal": {
@@ -245,7 +258,7 @@ const DEFAULT_DATA = {
 
 const EMPTY_DATA = {
   schemaVersion: SCHEMA_VERSION,
-  settings: { headerAlign: "left", fontScale: 1, accentRule: true },
+  settings: { headerAlign: "left", fontScale: 1, sectionGap: 1, skillsStyle: "columns", accentRule: true },
   personal: { name: "", title: "", email: "", phone: "", portfolio: "", location: "" },
   summary: { text: "", certification: "" },
   skills: [],
@@ -349,6 +362,8 @@ function normalizeCV(raw) {
     settings: {
       headerAlign: set.headerAlign === "center" ? "center" : "left",
       fontScale: typeof set.fontScale === "number" && set.fontScale >= 0.85 && set.fontScale <= 1.15 ? set.fontScale : 1,
+      sectionGap: typeof set.sectionGap === "number" && set.sectionGap >= 0.4 && set.sectionGap <= 2.5 ? set.sectionGap : 1,
+      skillsStyle: SKILL_STYLES.some(([v]) => v === set.skillsStyle) ? set.skillsStyle : "columns",
       accentRule: set.accentRule !== false,
     },
     personal: {
@@ -448,7 +463,7 @@ const DocStyles = () => (
     .cv-title { font-size: calc(10.5pt * var(--fs, 1)); margin-bottom: 2pt; }
     .cv-contact { font-size: calc(10pt * var(--fs, 1)); }
     .cv-contact a { color: #1155cc; text-decoration: underline; }
-    .cv-sec { margin-top: calc(11pt * var(--fs, 1)); }
+    .cv-sec { margin-top: calc(11pt * var(--fs, 1) * var(--gap, 1)); }
     .cv-sec-title {
       font-size: calc(12.5pt * var(--fs, 1));
       font-weight: 700;
@@ -460,13 +475,26 @@ const DocStyles = () => (
     .cv-skills { width: 100%; border-collapse: collapse; }
     .cv-skills td { vertical-align: top; padding: 0 0 calc(3pt * var(--fs, 1)); break-inside: avoid; page-break-inside: avoid; }
     .cv-skills td.k { width: 27%; font-weight: 700; padding-right: 8pt; }
-    .cv-list { margin: 0; padding-left: calc(15pt * var(--fs, 1)); }
+    .cv-skills.cv-skills--ruled td { padding: calc(2.5pt * var(--fs, 1)) 0; border-bottom: .5px solid #D9D9D9; }
+    .cv-skills.cv-skills--ruled td.k { padding-right: 8pt; }
+    .cv-skills.cv-skills--ruled tr:first-child td { padding-top: 0; }
+    .cv-skills.cv-skills--ruled tr:last-child td { padding-bottom: 0; border-bottom: 0; }
+    .cv-skill-line { margin-bottom: calc(3pt * var(--fs, 1)); break-inside: avoid; page-break-inside: avoid; }
+    .cv-skill-line:last-child { margin-bottom: 0; }
+    /* Tailwind's preflight sets list-style: none on every ul, which silently
+       strips the markers from all of these. Put them back explicitly. */
+    .cv-list { list-style: disc outside; margin: 0; padding-left: calc(15pt * var(--fs, 1)); }
     .cv-list li { margin-bottom: calc(3pt * var(--fs, 1)); }
     .cv-block { break-inside: avoid; page-break-inside: avoid; margin-bottom: calc(7pt * var(--fs, 1)); }
     .cv-block:last-child { margin-bottom: 0; }
     .cv-entry-head { font-weight: 700; margin-bottom: calc(2pt * var(--fs, 1)); }
     .cv-entry-sub { margin-bottom: calc(2pt * var(--fs, 1)); }
     .cv-ai-head { font-weight: 700; }
+    /* Role, dates and one-line descriptions: grey and italic so the company or
+       project name stays the thing the eye lands on when scanning. Normal weight
+       so it also reads as secondary inside a bold heading. Colour rather than a
+       background, so it prints with background graphics off. */
+    .cv-meta { font-weight: 400; font-style: italic; color: #595959; }
     .cv-empty { color: #9b9691; font-style: italic; }
 
     .cv-root strong { font-weight: 700; }
@@ -531,23 +559,52 @@ const Section = ({ title, children }) => (
   </section>
 );
 
+function SkillsBlock({ rows, style }) {
+  const label = (s) => (
+    <>
+      <strong><Md text={s.category} /></strong>
+      {s.items && <>: <Md text={s.items} /></>}
+    </>
+  );
+
+  if (style === "bullets") {
+    return <ul className="cv-list">{rows.map((s) => <li key={s.id}>{label(s)}</li>)}</ul>;
+  }
+  if (style === "inline") {
+    return rows.map((s) => <div key={s.id} className="cv-skill-line">{label(s)}</div>);
+  }
+  return (
+    <table className={`cv-skills${style === "ruled" ? " cv-skills--ruled" : ""}`}>
+      <tbody>
+        {rows.map((s) => (
+          <tr key={s.id}>
+            <td className="k"><Md text={s.category} /></td>
+            <td><Md text={s.items} /></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function CVDocument({ data }) {
   const { personal: p, summary, settings } = data;
   const align = settings.headerAlign;
-  const contactBits = [p.email, p.phone].filter(Boolean);
+  // Location rides the contact line rather than sitting on its own row, so the
+  // header stays three lines deep however much of it is filled in.
+  const contactBits = [p.email, p.phone, p.location].filter(Boolean);
 
   return (
-    <div className="cv-root" style={{ "--fs": settings.fontScale }}>
+    <div className="cv-root" style={{ "--fs": settings.fontScale, "--gap": settings.sectionGap }}>
       <header style={{ textAlign: align }}>
         <h1 className="cv-name">{p.name ? <Md text={p.name} /> : <span className="cv-empty">Your name</span>}</h1>
         {p.title && <div className="cv-title"><Md text={p.title} /></div>}
-        {contactBits.length > 0 && <div className="cv-contact">{contactBits.join(" | ")}</div>}
+        {contactBits.length > 0 && <div className="cv-contact"><Md text={contactBits.join(" | ")} /></div>}
         {p.portfolio && (
           <div className="cv-contact">
             Portfolio: <a href={p.portfolio}>{p.portfolio}</a>
           </div>
         )}
-        {p.location && <div className="cv-contact"><Md text={p.location} /></div>}
       </header>
 
       {(summary.text || summary.certification) && (
@@ -561,16 +618,7 @@ function CVDocument({ data }) {
 
       {data.skills.length > 0 && (
         <Section title="Technical Skills">
-          <table className="cv-skills">
-            <tbody>
-              {data.skills.map((s) => (
-                <tr key={s.id}>
-                  <td className="k"><Md text={s.category} /></td>
-                  <td><Md text={s.items} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <SkillsBlock rows={data.skills} style={settings.skillsStyle} />
         </Section>
       )}
 
@@ -591,10 +639,13 @@ function CVDocument({ data }) {
         <Section title="Professional Experience">
           {data.experience.map((e) => {
             const dates = [e.startDate, e.endDate].filter(Boolean).join(" \u2013 ");
-            const head = [[e.company, e.role].filter(Boolean).join(" \u2014 "), dates].filter(Boolean).join(" | ");
             return (
               <div key={e.id} className="cv-block">
-                <div className="cv-entry-head"><Md text={head} /></div>
+                <div className="cv-entry-head">
+                  <Md text={e.company} />
+                  {e.role && <span className="cv-meta">{" \u2014 "}<Md text={e.role} /></span>}
+                  {dates && <span className="cv-meta">{" | "}<Md text={dates} /></span>}
+                </div>
                 {e.bullets.length > 0 && (
                   <ul className="cv-list">
                     {e.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
@@ -621,23 +672,21 @@ function CVDocument({ data }) {
 
       {data.projects.length > 0 && (
         <Section title="Key Projects">
-          {data.projects.map((pr) => {
-            const head = [pr.name, pr.role].filter(Boolean).join(" \u2014 ");
-            return (
-              <div key={pr.id} className="cv-block">
-                <div className="cv-entry-sub">
-                  <strong><Md text={head} /></strong>
-                  {pr.description && <>{" \u2014 "}<Md text={pr.description} /></>}
-                </div>
-                {(pr.bullets.length > 0 || pr.stack) && (
-                  <ul className="cv-list">
-                    {pr.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
-                    {pr.stack && <li>Stack: <Md text={pr.stack} /></li>}
-                  </ul>
-                )}
+          {data.projects.map((pr) => (
+            <div key={pr.id} className="cv-block">
+              <div className="cv-entry-sub">
+                <strong><Md text={pr.name} /></strong>
+                {pr.role && <span className="cv-meta">{" \u2014 "}<Md text={pr.role} /></span>}
+                {pr.description && <span className="cv-meta">{" \u2014 "}<Md text={pr.description} /></span>}
               </div>
-            );
-          })}
+              {(pr.bullets.length > 0 || pr.stack) && (
+                <ul className="cv-list">
+                  {pr.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
+                  {pr.stack && <li>Stack: <Md text={pr.stack} /></li>}
+                </ul>
+              )}
+            </div>
+          ))}
         </Section>
       )}
     </div>
@@ -682,6 +731,7 @@ const inputCls =
   "w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-stone-500 focus:ring-2 focus:ring-stone-200";
 
 const Text = (props) => <input type="text" {...props} className={inputCls} />;
+const Select = (props) => <select {...props} className={`${inputCls} cursor-pointer`} />;
 const Area = ({ rows = 3, ...props }) => <textarea rows={rows} {...props} className={`${inputCls} resize-y leading-relaxed`} />;
 
 function Accordion({ title, count, open, onToggle, children }) {
@@ -753,7 +803,7 @@ const FIELD_GUIDE = [
   ["personal.email", "string", "First item on the contact line."],
   ["personal.phone", "string", "Second item on the contact line, separated by a pipe."],
   ["personal.portfolio", "string", "Rendered as a link on its own line."],
-  ["personal.location", "string, optional", "Extra line under the contact details. Leave empty to hide it."],
+  ["personal.location", "string, optional", "Third item on the contact line, after the phone number."],
   ["summary.text", "string", "The Professional Summary paragraph."],
   ["summary.certification", "string", "Certification sentence printed under the summary."],
   ["skills[].category", "string, required", "Left column label, for example Frontend."],
@@ -761,20 +811,22 @@ const FIELD_GUIDE = [
   ["aiDevelopment[].heading", "string, required", "Bold lead-in of the bullet."],
   ["aiDevelopment[].paragraph", "string", "Body text under the heading."],
   ["experience[].company", "string, required", "Company name."],
-  ["experience[].role", "string", "Job title."],
-  ["experience[].startDate", "string", "Free text, for example Feb 2023."],
-  ["experience[].endDate", "string", "Free text, for example Present."],
+  ["experience[].role", "string", "Job title, in grey italics after the company."],
+  ["experience[].startDate", "string", "Free text, for example Feb 2023. Grey italics."],
+  ["experience[].endDate", "string", "Free text, for example Present. Grey italics."],
   ["experience[].bullets", "string[]", "One string per bullet point."],
   ["education[].degree", "string, required", "Degree or qualification."],
   ["education[].institute", "string", "Institution name."],
   ["education[].duration", "string", "For example 2017 - 2021."],
   ["projects[].name", "string, required", "Project name."],
-  ["projects[].role", "string", "Your role on the project."],
-  ["projects[].description", "string", "Short line printed on the same row as the name."],
+  ["projects[].role", "string", "Your role on the project, in grey italics after the name."],
+  ["projects[].description", "string", "Short line in grey italics on the same row as the name."],
   ["projects[].bullets", "string[]", "One string per bullet point."],
   ["projects[].stack", "string", "Optional. Printed as a final Stack bullet."],
   ["settings.headerAlign", '"left" or "center"', "Alignment of the name and contact block."],
   ["settings.fontScale", "number 0.85 to 1.15", "Scales the whole document to fit more or less on a page."],
+  ["settings.sectionGap", "number 0.4 to 2.5", "Multiplies the gap above every section heading. 1 is the default spacing."],
+  ["settings.skillsStyle", '"columns", "ruled", "inline" or "bullets"', "Layout of the Technical Skills block."],
 ];
 
 const MD_GUIDE = [
@@ -789,7 +841,7 @@ const MD_GUIDE = [
 
 const MINI_EXAMPLE = `{
   "schemaVersion": 1,
-  "settings": { "headerAlign": "left", "fontScale": 1 },
+  "settings": { "headerAlign": "left", "fontScale": 1, "sectionGap": 1, "skillsStyle": "columns" },
   "personal": {
     "name": "Zeeshan Tofiq",
     "title": "Full Stack Developer | Node.js, React.js, TypeScript",
@@ -1426,7 +1478,7 @@ function ManualForm({
           <Field label="Phone"><Text value={data.personal.phone} onChange={(e) => setPersonal("phone", e.target.value)} placeholder="+92 000 0000000" /></Field>
         </div>
         <Field label="Portfolio URL"><Text value={data.personal.portfolio} onChange={(e) => setPersonal("portfolio", e.target.value)} placeholder="https://zeeshantofiq.com" /></Field>
-        <Field label="Location" hint="Optional. Leave empty to hide this line.">
+        <Field label="Location" hint="Optional. Appended to the contact line after your phone number.">
           <Text value={data.personal.location} onChange={(e) => setPersonal("location", e.target.value)} placeholder="Lahore, Pakistan" />
         </Field>
       </Accordion>
@@ -1481,7 +1533,7 @@ function ManualForm({
             onDelete={() => askDelete(`"${e.company || "this role"}"`, () => listRemove("experience", e.id))}
           >
             <Field label="Company"><Text value={e.company} onChange={(ev) => listSet("experience", e.id, { company: ev.target.value })} placeholder="Technosoft Solutions" /></Field>
-            <Field label="Role"><Text value={e.role} onChange={(ev) => listSet("experience", e.id, { role: ev.target.value })} placeholder="Full Stack Developer" /></Field>
+            <Field label="Role" hint="Printed in grey italics after the company name."><Text value={e.role} onChange={(ev) => listSet("experience", e.id, { role: ev.target.value })} placeholder="Full Stack Developer" /></Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Start date"><Text value={e.startDate} onChange={(ev) => listSet("experience", e.id, { startDate: ev.target.value })} placeholder="Feb 2023" /></Field>
               <Field label="End date"><Text value={e.endDate} onChange={(ev) => listSet("experience", e.id, { endDate: ev.target.value })} placeholder="Present" /></Field>
@@ -1521,8 +1573,8 @@ function ManualForm({
             onDelete={() => askDelete(`"${p.name || "this project"}"`, () => listRemove("projects", p.id))}
           >
             <Field label="Project name"><Text value={p.name} onChange={(e) => listSet("projects", p.id, { name: e.target.value })} placeholder="Mejo (mymejo.com)" /></Field>
-            <Field label="Role"><Text value={p.role} onChange={(e) => listSet("projects", p.id, { role: e.target.value })} placeholder="Full Stack Developer" /></Field>
-            <Field label="Short description" hint="Appears on the same line as the project name.">
+            <Field label="Role" hint="Printed in grey italics after the project name."><Text value={p.role} onChange={(e) => listSet("projects", p.id, { role: e.target.value })} placeholder="Full Stack Developer" /></Field>
+            <Field label="Short description" hint="Printed in grey italics on the same line as the project name, next to the role.">
               <Text value={p.description} onChange={(e) => listSet("projects", p.id, { description: e.target.value })} placeholder="Digital health companion for patients and families" />
             </Field>
             <Field label="Bullet points" hint={`One bullet per line. ${MD_HINT}`}>
@@ -1563,6 +1615,24 @@ function ManualForm({
             onChange={(e) => setSetting("fontScale", parseFloat(e.target.value))}
             className="w-full accent-teal-800"
           />
+        </Field>
+        <Field
+          label={`Section spacing (${Math.round(data.settings.sectionGap * 100)}%)`}
+          hint="The gap above every section heading, so Professional Summary, Technical Skills and the rest breathe more or less."
+        >
+          <input
+            type="range" min="0.4" max="2.5" step="0.05"
+            value={data.settings.sectionGap}
+            onChange={(e) => setSetting("sectionGap", parseFloat(e.target.value))}
+            className="w-full accent-teal-800"
+          />
+        </Field>
+        <Field label="Technical skills layout" hint={SKILL_STYLES.find(([v]) => v === data.settings.skillsStyle)?.[2]}>
+          <Select value={data.settings.skillsStyle} onChange={(e) => setSetting("skillsStyle", e.target.value)}>
+            {SKILL_STYLES.map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </Select>
         </Field>
       </Accordion>
     </div>

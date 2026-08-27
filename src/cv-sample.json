@@ -3,6 +3,8 @@
   "settings": {
     "headerAlign": "left",
     "fontScale": 1,
+    "sectionGap": 1,
+    "skillsStyle": "columns",
     "accentRule": true
   },
   "personal": {
