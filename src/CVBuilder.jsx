@@ -23,8 +23,86 @@ const C = {
 };
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-const linesToArr = (s) => String(s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+// A leading -, * or + is a markdown list marker, not bullet text: drop it so a
+// list pasted from a markdown document imports as bullets rather than literals.
+const linesToArr = (s) =>
+  String(s || "").split("\n").map((l) => l.trim().replace(/^[-+]\s+|^\*\s+/, "")).filter(Boolean);
 const arrToLines = (a) => (Array.isArray(a) ? a.join("\n") : String(a || ""));
+
+/* ------------------------------------------------------------------ */
+/*  Inline markdown                                                    */
+/* ------------------------------------------------------------------ */
+
+/* Every string in the schema is inline markdown, and the same nodes render to
+   the screen preview and to the printed PDF. Inline only, deliberately:
+   sections, bullets and skill rows are already structure in the schema, so the
+   text itself only needs emphasis, code, strikethrough and links. Parsed into
+   React nodes rather than HTML, so an imported file cannot inject markup. */
+
+const MD_SRC = [
+  String.raw`\\([\\*_~\x60\[\]()])`,            // \* escape
+  String.raw`(\*\*|__)(?=\S)([\s\S]*?\S)\2`,    // **bold**
+  String.raw`(\*|_)(?=\S)([\s\S]*?\S)\4`,       // *italic*
+  String.raw`~~(?=\S)([\s\S]*?\S)~~`,           // ~~strike~~
+  String.raw`\x60([^\x60]+)\x60`,               // `code`
+  String.raw`\[([^\]]*)\]\(\s*([^\s)]+)\s*\)`,  // [label](url)
+].join("|");
+
+// Anything that is not a known safe scheme is forced onto https, so a hand
+// written or imported file cannot smuggle in a javascript: href.
+const MD_SAFE_HREF = /^(https?:|mailto:|tel:|#|\/)/i;
+const mdHref = (url) => (MD_SAFE_HREF.test(url) ? url : `https://${url.replace(/^\w+:/, "")}`);
+
+function mdNodes(text, kp) {
+  const src = String(text ?? "");
+  if (!src) return [];
+  const re = new RegExp(MD_SRC, "g"); // fresh per call: mdNodes recurses into itself
+  const out = [];
+  let pos = 0, n = 0, m;
+  while ((m = re.exec(src)) !== null) {
+    // `_` only opens emphasis at a word boundary, so snake_case and API_KEY survive
+    if ((m[2] === "__" || m[4] === "_") &&
+        (/\w/.test(src[m.index - 1] || "") || /\w/.test(src[m.index + m[0].length] || ""))) continue;
+    if (m.index > pos) out.push(src.slice(pos, m.index));
+    const k = `${kp}${n++}`;
+    if (m[1] !== undefined) out.push(m[1]);
+    else if (m[2]) out.push(<strong key={k}>{mdNodes(m[3], `${k}.`)}</strong>);
+    else if (m[4]) out.push(<em key={k}>{mdNodes(m[5], `${k}.`)}</em>);
+    else if (m[6] !== undefined) out.push(<s key={k}>{mdNodes(m[6], `${k}.`)}</s>);
+    else if (m[7] !== undefined) out.push(<code key={k} className="cv-code">{m[7]}</code>);
+    else out.push(<a key={k} href={mdHref(m[9])}>{mdNodes(m[8], `${k}.`)}</a>);
+    pos = m.index + m[0].length;
+  }
+  if (pos < src.length) out.push(src.slice(pos));
+  return out;
+}
+
+/* One field. Newlines inside it become hard breaks. */
+const Md = ({ text }) =>
+  String(text ?? "").split("\n").map((line, i) => (
+    <React.Fragment key={i}>{i > 0 && <br />}{mdNodes(line, `${i}.`)}</React.Fragment>
+  ));
+
+/* A long field. A blank line starts a new paragraph; the last one can drop its
+   trailing margin so a section does not end on dead space. */
+function MdParagraphs({ text, className, lastStyle }) {
+  const paras = String(text || "").split(/\n{2,}/).filter((x) => x.trim());
+  return paras.map((para, i) => (
+    <p key={i} className={className} style={i === paras.length - 1 ? lastStyle : undefined}>
+      <Md text={para} />
+    </p>
+  ));
+}
+
+/* Markers removed, for the left panel labels that are plain text. `_` is left
+   alone there: a snake_case name in a title is likelier than _emphasis_. */
+const mdPlain = (s) =>
+  String(s || "")
+    .replace(/\[([^\]]*)\]\(\s*[^\s)]+\s*\)/g, "$1")
+    .replace(/(\*\*|~~|\*|`)/g, "")
+    .replace(/\\([\\*_~`[\]()])/g, "$1");
+
+const MD_HINT = "Markdown: **bold**, *italic*, `code`, [text](url).";
 
 /* ------------------------------------------------------------------ */
 /*  Default data (mirrors the reference CV)                            */
@@ -391,6 +469,18 @@ const DocStyles = () => (
     .cv-ai-head { font-weight: 700; }
     .cv-empty { color: #9b9691; font-style: italic; }
 
+    .cv-root strong { font-weight: 700; }
+    .cv-root em { font-style: italic; }
+    .cv-root s { text-decoration: line-through; }
+    .cv-root a { color: #1155cc; text-decoration: underline; }
+    .cv-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: .92em;
+      background: #F1F0ED;
+      border-radius: 2px;
+      padding: 0 .25em;
+    }
+
     .page-guide {
       position: absolute; left: 0; right: 0; height: 0;
       border-top: 1px dashed rgba(15,76,76,.45);
@@ -421,6 +511,9 @@ const DocStyles = () => (
       }
       .page-guide { display: none !important; }
       .cv-root { font-size: calc(10.5pt * var(--fs, 1)); }
+      /* Background graphics are off by default in the print dialog, so shade
+         nothing: the monospace face alone carries code onto the page. */
+      .cv-code { background: transparent !important; padding: 0 !important; }
       a { text-decoration: none; color: #1155cc; }
     }
   `}</style>
@@ -446,21 +539,23 @@ function CVDocument({ data }) {
   return (
     <div className="cv-root" style={{ "--fs": settings.fontScale }}>
       <header style={{ textAlign: align }}>
-        <h1 className="cv-name">{p.name || <span className="cv-empty">Your name</span>}</h1>
-        {p.title && <div className="cv-title">{p.title}</div>}
+        <h1 className="cv-name">{p.name ? <Md text={p.name} /> : <span className="cv-empty">Your name</span>}</h1>
+        {p.title && <div className="cv-title"><Md text={p.title} /></div>}
         {contactBits.length > 0 && <div className="cv-contact">{contactBits.join(" | ")}</div>}
         {p.portfolio && (
           <div className="cv-contact">
             Portfolio: <a href={p.portfolio}>{p.portfolio}</a>
           </div>
         )}
-        {p.location && <div className="cv-contact">{p.location}</div>}
+        {p.location && <div className="cv-contact"><Md text={p.location} /></div>}
       </header>
 
       {(summary.text || summary.certification) && (
         <Section title="Professional Summary">
-          {summary.text && <p className="cv-para">{summary.text}</p>}
-          {summary.certification && <p className="cv-para" style={{ marginBottom: 0 }}>{summary.certification}</p>}
+          {summary.text && <MdParagraphs text={summary.text} className="cv-para" />}
+          {summary.certification && (
+            <MdParagraphs text={summary.certification} className="cv-para" lastStyle={{ marginBottom: 0 }} />
+          )}
         </Section>
       )}
 
@@ -470,8 +565,8 @@ function CVDocument({ data }) {
             <tbody>
               {data.skills.map((s) => (
                 <tr key={s.id}>
-                  <td className="k">{s.category}</td>
-                  <td>{s.items}</td>
+                  <td className="k"><Md text={s.category} /></td>
+                  <td><Md text={s.items} /></td>
                 </tr>
               ))}
             </tbody>
@@ -484,8 +579,8 @@ function CVDocument({ data }) {
           <ul className="cv-list">
             {data.aiDevelopment.map((a) => (
               <li key={a.id} className="cv-block">
-                <span className="cv-ai-head">{a.heading}</span>
-                {a.paragraph && <div>{a.paragraph}</div>}
+                <span className="cv-ai-head"><Md text={a.heading} /></span>
+                {a.paragraph && <div><Md text={a.paragraph} /></div>}
               </li>
             ))}
           </ul>
@@ -499,10 +594,10 @@ function CVDocument({ data }) {
             const head = [[e.company, e.role].filter(Boolean).join(" \u2014 "), dates].filter(Boolean).join(" | ");
             return (
               <div key={e.id} className="cv-block">
-                <div className="cv-entry-head">{head}</div>
+                <div className="cv-entry-head"><Md text={head} /></div>
                 {e.bullets.length > 0 && (
                   <ul className="cv-list">
-                    {e.bullets.map((b, i) => <li key={i}>{b}</li>)}
+                    {e.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
                   </ul>
                 )}
               </div>
@@ -515,9 +610,9 @@ function CVDocument({ data }) {
         <Section title="Education">
           {data.education.map((ed) => (
             <div key={ed.id} className="cv-block">
-              <div className="cv-entry-head">{ed.degree}</div>
+              <div className="cv-entry-head"><Md text={ed.degree} /></div>
               {(ed.institute || ed.duration) && (
-                <div>{[ed.institute, ed.duration].filter(Boolean).join(": ")}</div>
+                <div><Md text={[ed.institute, ed.duration].filter(Boolean).join(": ")} /></div>
               )}
             </div>
           ))}
@@ -531,13 +626,13 @@ function CVDocument({ data }) {
             return (
               <div key={pr.id} className="cv-block">
                 <div className="cv-entry-sub">
-                  <strong>{head}</strong>
-                  {pr.description ? ` \u2014 ${pr.description}` : ""}
+                  <strong><Md text={head} /></strong>
+                  {pr.description && <>{" \u2014 "}<Md text={pr.description} /></>}
                 </div>
                 {(pr.bullets.length > 0 || pr.stack) && (
                   <ul className="cv-list">
-                    {pr.bullets.map((b, i) => <li key={i}>{b}</li>)}
-                    {pr.stack && <li>Stack: {pr.stack}</li>}
+                    {pr.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
+                    {pr.stack && <li>Stack: <Md text={pr.stack} /></li>}
                   </ul>
                 )}
               </div>
@@ -680,6 +775,16 @@ const FIELD_GUIDE = [
   ["projects[].stack", "string", "Optional. Printed as a final Stack bullet."],
   ["settings.headerAlign", '"left" or "center"', "Alignment of the name and contact block."],
   ["settings.fontScale", "number 0.85 to 1.15", "Scales the whole document to fit more or less on a page."],
+];
+
+const MD_GUIDE = [
+  ["**bold**", "Bold."],
+  ["*italic*", "Italic. _italic_ works too, but not inside a word, so snake_case and API_KEY are left alone."],
+  ["`code`", "Monospace, for API names, flags and commands."],
+  ["~~strike~~", "Struck through."],
+  ["[label](https://example.com)", "A link. Clickable in the preview, a real link in the PDF."],
+  ["\\*literal\\*", "A backslash prints the marker instead of applying it."],
+  ["- leading dash", "A -, * or + at the start of a bullet line is treated as the list marker and dropped."],
 ];
 
 const MINI_EXAMPLE = `{
@@ -1256,6 +1361,25 @@ export default function CVBuilder() {
             </tbody>
           </table>
         </div>
+        <h4 className="text-xs font-semibold text-stone-700 mb-2">Markdown in text fields</h4>
+        <p className="text-sm text-stone-600 mb-3">
+          Every string is inline markdown and renders the same in the preview and the PDF. Structure
+          stays in the schema, so headings and nested lists written into the text are not parsed,
+          only the inline marks below.
+        </p>
+        <div className="overflow-x-auto border border-stone-200 rounded-lg mb-5">
+          <table className="w-full text-xs">
+            <tbody>
+              {MD_GUIDE.map(([syntax, effect]) => (
+                <tr key={syntax} className="border-t border-stone-100 first:border-t-0 align-top">
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-stone-900 whitespace-nowrap">{syntax}</td>
+                  <td className="px-3 py-1.5 text-stone-600">{effect}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
         <h4 className="text-xs font-semibold text-stone-700 mb-2">Example</h4>
         <pre className="text-[11px] leading-relaxed bg-stone-900 text-stone-100 rounded-lg p-3.5 overflow-x-auto">{MINI_EXAMPLE}</pre>
         <div className="flex gap-2 mt-4">
@@ -1285,6 +1409,14 @@ function ManualForm({
 
   return (
     <div>
+      <p className="mx-4 mt-4 mb-1 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-2 text-[11px] leading-relaxed text-stone-500">
+        <span className="font-semibold text-stone-700">Markdown works in every text field</span> and
+        carries through to the PDF: <code className="text-stone-700">**bold**</code>,{" "}
+        <code className="text-stone-700">*italic*</code>, <code className="text-stone-700">`code`</code>,{" "}
+        <code className="text-stone-700">~~strike~~</code>,{" "}
+        <code className="text-stone-700">[text](url)</code>.
+      </p>
+
       {/* Personal */}
       <Accordion title="Personal information" open={!!openSections.personal} onToggle={() => toggle("personal")}>
         <Field label="Full name"><Text value={data.personal.name} onChange={(e) => setPersonal("name", e.target.value)} placeholder="Zeeshan Tofiq" /></Field>
@@ -1301,7 +1433,7 @@ function ManualForm({
 
       {/* Summary */}
       <Accordion title="Professional summary" open={!!openSections.summary} onToggle={() => toggle("summary")}>
-        <Field label="Summary"><Area rows={8} value={data.summary.text} onChange={(e) => setSummary("text", e.target.value)} placeholder="Full Stack Developer with 5+ years of experience..." /></Field>
+        <Field label="Summary" hint={`Blank line starts a new paragraph. ${MD_HINT}`}><Area rows={8} value={data.summary.text} onChange={(e) => setSummary("text", e.target.value)} placeholder="Full Stack Developer with 5+ years of experience..." /></Field>
         <Field label="Certification" hint="Printed as a separate paragraph under the summary.">
           <Area rows={3} value={data.summary.certification} onChange={(e) => setSummary("certification", e.target.value)} placeholder="Anthropic Academy certified: Claude 101, AI Fluency..." />
         </Field>
@@ -1312,12 +1444,12 @@ function ManualForm({
         {data.skills.map((s, i) => (
           <ItemCard
             key={s.id}
-            title={s.category}
+            title={mdPlain(s.category)}
             {...rowProps("skills", s, i, data.skills)}
             onDelete={() => askDelete(`the "${s.category || "untitled"}" skill row`, () => listRemove("skills", s.id))}
           >
             <Field label="Category"><Text value={s.category} onChange={(e) => listSet("skills", s.id, { category: e.target.value })} placeholder="Frontend" /></Field>
-            <Field label="Skills" hint="Comma separated. Shown in the right column."><Area rows={2} value={s.items} onChange={(e) => listSet("skills", s.id, { items: e.target.value })} placeholder="React.js, Next.js, Tailwind CSS" /></Field>
+            <Field label="Skills" hint={`Comma separated. Shown in the right column. ${MD_HINT}`}><Area rows={2} value={s.items} onChange={(e) => listSet("skills", s.id, { items: e.target.value })} placeholder="React.js, Next.js, Tailwind CSS" /></Field>
           </ItemCard>
         ))}
         <Btn variant="outline" onClick={() => listAdd("skills", { category: "", items: "" })} className="w-full"><Plus size={14} /> Add skill category</Btn>
@@ -1328,7 +1460,7 @@ function ManualForm({
         {data.aiDevelopment.map((a, i) => (
           <ItemCard
             key={a.id}
-            title={a.heading}
+            title={mdPlain(a.heading)}
             {...rowProps("aiDevelopment", a, i, data.aiDevelopment)}
             onDelete={() => askDelete(`"${a.heading || "this item"}"`, () => listRemove("aiDevelopment", a.id))}
           >
@@ -1344,7 +1476,7 @@ function ManualForm({
         {data.experience.map((e, i) => (
           <ItemCard
             key={e.id}
-            title={[e.company, e.role].filter(Boolean).join(" - ")}
+            title={mdPlain([e.company, e.role].filter(Boolean).join(" - "))}
             {...rowProps("experience", e, i, data.experience)}
             onDelete={() => askDelete(`"${e.company || "this role"}"`, () => listRemove("experience", e.id))}
           >
@@ -1354,7 +1486,7 @@ function ManualForm({
               <Field label="Start date"><Text value={e.startDate} onChange={(ev) => listSet("experience", e.id, { startDate: ev.target.value })} placeholder="Feb 2023" /></Field>
               <Field label="End date"><Text value={e.endDate} onChange={(ev) => listSet("experience", e.id, { endDate: ev.target.value })} placeholder="Present" /></Field>
             </div>
-            <Field label="Description" hint="One bullet per line.">
+            <Field label="Description" hint={`One bullet per line. ${MD_HINT}`}>
               <Area rows={7} value={arrToLines(e.bullets)} onChange={(ev) => listSet("experience", e.id, { bullets: linesToArr(ev.target.value) })} placeholder={"Design, develop and deploy production grade platforms...\nImplement RESTful and GraphQL API integrations..."} />
             </Field>
           </ItemCard>
@@ -1367,7 +1499,7 @@ function ManualForm({
         {data.education.map((ed, i) => (
           <ItemCard
             key={ed.id}
-            title={ed.degree}
+            title={mdPlain(ed.degree)}
             {...rowProps("education", ed, i, data.education)}
             onDelete={() => askDelete(`"${ed.degree || "this entry"}"`, () => listRemove("education", ed.id))}
           >
@@ -1384,7 +1516,7 @@ function ManualForm({
         {data.projects.map((p, i) => (
           <ItemCard
             key={p.id}
-            title={p.name}
+            title={mdPlain(p.name)}
             {...rowProps("projects", p, i, data.projects)}
             onDelete={() => askDelete(`"${p.name || "this project"}"`, () => listRemove("projects", p.id))}
           >
@@ -1393,7 +1525,7 @@ function ManualForm({
             <Field label="Short description" hint="Appears on the same line as the project name.">
               <Text value={p.description} onChange={(e) => listSet("projects", p.id, { description: e.target.value })} placeholder="Digital health companion for patients and families" />
             </Field>
-            <Field label="Bullet points" hint="One bullet per line.">
+            <Field label="Bullet points" hint={`One bullet per line. ${MD_HINT}`}>
               <Area rows={6} value={arrToLines(p.bullets)} onChange={(e) => listSet("projects", p.id, { bullets: linesToArr(e.target.value) })} placeholder={"Built the Visual Narrative feature...\nImplemented React-based video rendering..."} />
             </Field>
             <Field label="Stack" hint="Optional. Printed as a final Stack bullet.">

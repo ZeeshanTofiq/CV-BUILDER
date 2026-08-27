@@ -110,6 +110,37 @@ accepted and split into bullets on newlines.
 
 See `cv-sample.json` for a complete valid file, or use View JSON format guide in the app.
 
+## Markdown in text fields
+
+Every string in the schema is inline markdown, whether it was typed into the manual form or
+imported from JSON. It is parsed once and the same nodes render to the screen preview and to
+the printed PDF, so what you see in the A4 sheet is what lands in the file.
+
+| Syntax | Result |
+|---|---|
+| `**bold**` | Bold |
+| `*italic*` | Italic. `_italic_` works too, but not inside a word, so `snake_case` and `API_KEY` are left alone |
+| ``​`code`​`` | Monospace, for API names, flags and commands |
+| `~~strike~~` | Struck through |
+| `[label](https://example.com)` | A link, clickable in the preview and a real link in the PDF |
+| `\*literal\*` | A backslash prints the marker instead of applying it |
+
+Inline only, deliberately. Sections, bullets and skill rows are already structure in the
+schema, so a `#` heading or a nested list written into a string is left as text rather than
+silently restructuring the document. Two exceptions to that, both in service of pasting:
+
+- In the bullet textareas a leading `-`, `*` or `+` is treated as the list marker and dropped,
+  so a markdown list pasted from elsewhere imports as bullets rather than literal dashes.
+- In `summary.text` and any other long field, a blank line starts a new paragraph and a single
+  newline is a hard break.
+
+Markdown is parsed into React nodes, never into HTML, so an imported file cannot inject markup.
+Link hrefs are restricted to `http:`, `https:`, `mailto:`, `tel:` and page-relative paths;
+anything else is forced onto `https://`, which neutralises a `javascript:` URL in a hand written
+file. In print, `code` drops its background shading and keeps only the monospace face, because
+the print dialog has background graphics off by default and half-printed shading looks worse
+than none.
+
 ## Feature notes
 
 **Templates.** Each saved template holds its own full CV payload plus the layout settings,
@@ -127,9 +158,18 @@ centered.
 **Keyboard.** `Cmd/Ctrl + S` saves the current template. `Cmd/Ctrl + P` opens the PDF
 dialog.
 
+**Markdown.** Handled by `mdNodes` and the `Md` / `MdParagraphs` components near the top of
+`CVBuilder.jsx`, in about sixty lines and with no parser dependency. `mdPlain` strips the
+markers for the left panel card titles, which are plain labels rather than rendered text.
+
 ## Where to extend it
 
 The document renderer is a single pure component, `CVDocument`, driven entirely by the
 data object. Adding a section means adding an array to the schema, one `<Section>` block
 in `CVDocument`, one `<Accordion>` in `ManualForm`, and one rule in `arrayRules` inside
-`validateCV`. Nothing else needs to change.
+`validateCV`. Nothing else needs to change. Wrap any new text field in `<Md text={...} />`
+so it picks up markdown along with the rest.
+
+To add a mark to the markdown syntax, add one alternative to `MD_SRC` and one branch to the
+`if` chain in `mdNodes`. The group numbers are positional, so a new alternative goes at the
+end unless you renumber the branches with it.
