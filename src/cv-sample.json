@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "settings": {
+    "headerAlign": "left",
+    "fontScale": 1,
+    "accentRule": true
+  },
+  "personal": {
+    "name": "Zeeshan Tofiq",
+    "title": "Full Stack Developer | Node.js, React.js, TypeScript, MySQL",
+    "email": "zeeshan@zeeshantofiq.com",
+    "phone": "+923094377184",
+    "portfolio": "https://zeeshantofiq.com",
+    "location": ""
+  },
+  "summary": {
+    "text": "Full Stack Developer with 5+ years of experience designing, building and deploying scalable web applications in JavaScript, TypeScript and Node.js, with hands on database work across MySQL, PostgreSQL and MongoDB. Comfortable owning features across the full stack, from REST API design through to the UI layer, with production experience on AWS, Docker and GitHub Actions based CI/CD. Uses AI assisted development tools daily to speed up delivery without cutting corners on code quality, testing or security. Primary frontend framework is React.js and Next.js rather than Vue.js, but the JavaScript and TypeScript foundation carries across frameworks quickly.",
+    "certification": "Anthropic Academy certified: Claude 101, Claude Code in Action, AI Fluency, Introduction to MCP, Advance MCP."
+  },
+  "skills": [
+    {
+      "id": "sk01",
+      "category": "Languages",
+      "items": "JavaScript, TypeScript"
+    },
+    {
+      "id": "sk02",
+      "category": "Frontend",
+      "items": "React.js, Next.js, React Server Components, Tailwind CSS, Material UI, Ant Design, Sass/Less, Storybook, Redux, Context API"
+    },
+    {
+      "id": "sk03",
+      "category": "Backend",
+      "items": "Node.js, Express.js, NestJS"
+    },
+    {
+      "id": "sk04",
+      "category": "APIs and Integration",
+      "items": "RESTful APIs, GraphQL, third-party integrations (HubSpot, Stripe)"
+    },
+    {
+      "id": "sk05",
+      "category": "Databases",
+      "items": "PostgreSQL, MySQL, MongoDB"
+    },
+    {
+      "id": "sk06",
+      "category": "Security and Code Quality",
+      "items": "Code review for consistency, performance and security, automated security scanning"
+    },
+    {
+      "id": "sk07",
+      "category": "Automation",
+      "items": "n8n, Zapier"
+    },
+    {
+      "id": "sk08",
+      "category": "Cloud & Infra",
+      "items": "AWS (EC2, S3, Lambda, API Gateway, CloudFormation), Cloudflare Pages, Cloudflare R2, Docker, CI/CD (GitHub Actions)"
+    },
+    {
+      "id": "sk09",
+      "category": "Testing",
+      "items": "Jest, React Testing Library, Playwright, Cypress, Vitest"
+    },
+    {
+      "id": "sk10",
+      "category": "AI & Tools",
+      "items": "Claude Code, MCP Server Integrations, GitHub Copilot, Cursor AI, OpenAI API integration, Git (Version control)"
+    }
+  ],
+  "aiDevelopment": [
+    {
+      "id": "ai01",
+      "heading": "AI-Driven Code Review and Security Scanning",
+      "paragraph": "Built automated pull request review pipelines using Claude via GitHub Actions, enforcing consistent code quality, performance, and security checks across the codebase on every PR before merge."
+    },
+    {
+      "id": "ai02",
+      "heading": "Claude Code and MCP Server Integrations",
+      "paragraph": "Use Claude Code as an agentic coding assistant with MCP server integrations, custom subagents, slash commands, and hooks to accelerate full stack development and automate recurring engineering workflows."
+    },
+    {
+      "id": "ai03",
+      "heading": "GitHub Copilot and Cursor AI",
+      "paragraph": "Integrated into daily development workflows for AI assisted code completion, refactoring, and boilerplate generation, reducing repetitive coding tasks and improving delivery speed."
+    }
+  ],
+  "experience": [
+    {
+      "id": "ex01",
+      "company": "Technosoft Solutions",
+      "role": "Full Stack Developer",
+      "startDate": "Feb 2023",
+      "endDate": "Present",
+      "bullets": [
+        "Design, develop, and deploy production grade healthcare platforms using React.js, Next.js, Node.js, NestJS, TypeScript, MongoDB, PostgreSQL, and AWS, owning features from architecture through production deployment.",
+        "Implement and maintain RESTful and GraphQL API integrations connecting frontend applications to backend services and third party systems.",
+        "Deploy and manage applications on AWS (EC2, S3, Lambda, API Gateway), maintaining reliable uptime across healthcare SaaS clients.",
+        "Build and maintain CI/CD pipelines using Docker and GitHub Actions, ensuring reliable, on schedule deployments.",
+        "Conduct code reviews across the team's React.js, Next.js, and Node.js codebase, evaluating changes for consistency, performance, and security before merge.",
+        "Troubleshoot, debug, and resolve issues across existing applications and infrastructure, working directly with clients to clarify requirements and confirm fixes."
+      ]
+    },
+    {
+      "id": "ex02",
+      "company": "CBSOL",
+      "role": "Full Stack Developer",
+      "startDate": "Jun 2021",
+      "endDate": "Jan 2023",
+      "bullets": [
+        "Developed and maintained production web applications using React.js, Node.js, Express.js, and MongoDB across multiple client projects.",
+        "Troubleshot, debugged, and resolved issues in existing applications, improving performance and cross browser compatibility.",
+        "Collaborated with senior engineers to implement new features and ship reliable, on time bug fixes and releases."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "id": "ed01",
+      "degree": "Bachelor of Science in Computer Science (BSCS)",
+      "institute": "University of Engineering and Technology Lahore (UET)",
+      "duration": "2017 - 2021"
+    }
+  ],
+  "projects": [
+    {
+      "id": "pr01",
+      "name": "Mejo (mymejo.com)",
+      "role": "Full Stack Developer",
+      "description": "Digital health companion for patients and families",
+      "bullets": [
+        "Built the Visual Narrative feature enabling patients to upload, compress, and trim images and videos using ffmpeg, with cross-platform encoding ensuring compatibility across mobile devices, desktop, and multiple operating systems.",
+        "Implemented React-based video rendering to deliver smooth, performant visual playback within a production healthcare environment."
+      ],
+      "stack": "React.js, Node.js, PostgreSQL, ffmpeg, AWS"
+    },
+    {
+      "id": "pr02",
+      "name": "Pabau",
+      "role": "Frontend Developer",
+      "description": "Clinic management software for client lifecycle automation",
+      "bullets": [
+        "Built a reusable Storybook component library using Next.js, TypeScript, and Ant Design, focused on responsive, accessible UI components.",
+        "Consumed and integrated GraphQL APIs to power dynamic, data-driven UI components across the platform.",
+        "Managed complex UI state with Redux across data-driven workflows within a large-scale Next.js monorepo.",
+        "Operated within a large-scale Bitbucket monorepo under a 10+ step CI/CD pipeline in an agile team environment."
+      ],
+      "stack": ""
+    },
+    {
+      "id": "pr03",
+      "name": "Interview Away AI",
+      "role": "Full Stack Developer",
+      "description": "AI-driven hiring automation platform",
+      "bullets": [
+        "Built a full-stack CV parsing, candidate matching, and AI-interview platform using React.js, Node.js, MySQL, and n8n workflow automation.",
+        "Integrated Whisper speech-to-text, OpenTTS, and OpenAI APIs to build automated AI interview pipelines including real-time audio transcription and AI-driven screening flows."
+      ],
+      "stack": ""
+    },
+    {
+      "id": "pr04",
+      "name": "TrainGRC",
+      "role": "Full Stack Developer",
+      "description": "Web platform for cloud auditors and GRC professionals",
+      "bullets": [
+        "Developed full-stack features using React.js, Node.js-compatible AWS services (Amplify, Lambda, API Gateway, CloudFormation, S3), and HubSpot integrations.",
+        "Implemented CI/CD pipelines for automated build and deployment workflows."
+      ],
+      "stack": ""
+    }
+  ]
+}

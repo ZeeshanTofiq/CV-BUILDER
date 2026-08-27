@@ -1,0 +1,135 @@
+# CV Builder
+
+A two panel CV builder that reproduces the layout of the reference CV
+(`Zeeshan Tofiq Full Stack Developer CV.pdf`) as an editable, exportable document.
+
+Left panel: structured forms and JSON import.
+Right panel: a live A4 sheet with dashed guides showing exactly where the PDF will break.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `CVBuilder.jsx` | The whole application. One file, no local state libraries. |
+| `cv-sample.json` | The reference CV in the app's JSON schema. Also the schema example. |
+| `README.md` | This file. |
+
+## Running it locally
+
+The app has no build-time dependencies beyond React, Tailwind and `lucide-react`.
+
+```bash
+npm create vite@latest cv-builder -- --template react
+cd cv-builder
+npm install lucide-react
+npm install -D tailwindcss @tailwindcss/vite
+```
+
+Wire Tailwind into `vite.config.js`:
+
+```js
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+
+export default defineConfig({ plugins: [react(), tailwindcss()] });
+```
+
+Put `@import "tailwindcss";` at the top of `src/index.css`, drop `CVBuilder.jsx` into
+`src/`, and render it:
+
+```jsx
+// src/main.jsx
+import React from "react";
+import ReactDOM from "react-dom/client";
+import CVBuilder from "./CVBuilder.jsx";
+import "./index.css";
+
+ReactDOM.createRoot(document.getElementById("root")).render(<CVBuilder />);
+```
+
+Then `npm run dev`.
+
+### One change for local use
+
+Template persistence goes through a small `storage` object near the top of the file.
+In the hosted artifact environment it uses `window.storage`; running locally it silently
+falls back to in-memory storage, so templates disappear on refresh. Swap the two methods
+for `localStorage` to make them stick:
+
+```js
+const storage = {
+  async get(key) {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  },
+  async set(key, value) {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  },
+};
+```
+
+## How the PDF is produced
+
+Download PDF calls the browser print pipeline against a dedicated `@media print`
+stylesheet, with `@page { size: A4; margin: 13mm 15mm; }`.
+
+This is deliberate. It gives you:
+
+- real vector text that stays selectable and searchable, never a rasterised screenshot
+- the browser's own pagination, so multi page CVs flow correctly
+- `break-inside: avoid` on every job, project, education entry and skill row, so nothing
+  is sliced across a page boundary
+- `break-after: avoid` on section headings, so a heading never strands at the foot of a page
+
+In the print dialog, pick "Save as PDF", leave margins on Default, and switch off headers
+and footers. Everything else is already handled by the stylesheet.
+
+If a CV lands slightly over a page boundary, open Page layout in the left panel and nudge
+Text size down a few percent. The page count readout above the preview updates live.
+
+## JSON schema
+
+Top level keys: `schemaVersion`, `settings`, `personal`, `summary`, `skills`,
+`aiDevelopment`, `experience`, `education`, `projects`.
+
+Required fields are `personal.name`, `skills[].category`, `aiDevelopment[].heading`,
+`experience[].company`, `education[].degree` and `projects[].name`. Everything else is
+optional, and empty sections are omitted from the rendered document rather than printed
+as empty headings.
+
+Array order is document order, so reordering in the form or in the file changes the page.
+
+Import runs `validateCV` before anything is replaced. Errors block the import and are
+listed with their exact path, for example `experience[2].bullets must contain strings
+only`. Warnings, such as a missing section, let the import proceed. After validation,
+`normalizeCV` fills in defaults and assigns stable ids, so a hand written file with no
+`id` fields imports cleanly. A legacy `description` string on an experience entry is
+accepted and split into bullets on newlines.
+
+See `cv-sample.json` for a complete valid file, or use View JSON format guide in the app.
+
+## Feature notes
+
+**Templates.** Each saved template holds its own full CV payload plus the layout settings,
+so a React focused version and a UK version can differ in text size and header alignment.
+Switching away with unsaved edits prompts first. Deleting the last template leaves a blank
+one behind rather than an empty picker.
+
+**Reordering.** Up and down buttons rather than drag and drop. They work on touch, they
+work with a keyboard, and they do not need a drag library.
+
+**Header alignment.** The reference PDF's text extraction does not preserve alignment, so
+Page layout offers left and center. Left is the default. Flip it if the original is
+centered.
+
+**Keyboard.** `Cmd/Ctrl + S` saves the current template. `Cmd/Ctrl + P` opens the PDF
+dialog.
+
+## Where to extend it
+
+The document renderer is a single pure component, `CVDocument`, driven entirely by the
+data object. Adding a section means adding an array to the schema, one `<Section>` block
+in `CVDocument`, one `<Accordion>` in `ManualForm`, and one rule in `arrayRules` inside
+`validateCV`. Nothing else needs to change.

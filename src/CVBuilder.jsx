@@ -1,0 +1,1523 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import {
+  Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Download, Upload,
+  Save, Copy, Pencil, X, AlertTriangle, Info, Printer, FileJson, FileText,
+  RotateCcw, Check, Layers, PanelLeft, Eye, Minus,
+} from "lucide-react";
+
+/* ------------------------------------------------------------------ */
+/*  Constants                                                          */
+/* ------------------------------------------------------------------ */
+
+const SCHEMA_VERSION = 1;
+const STORAGE_KEY = "cvbuilder:v1:workspace";
+
+const C = {
+  workspace: "#E7E5E0",
+  ink: "#1C1917",
+  accent: "#0F4C4C",
+  accentSoft: "#E6EFEF",
+  muted: "#78716C",
+  line: "#DAD7D1",
+  danger: "#B91C1C",
+};
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const linesToArr = (s) => String(s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+const arrToLines = (a) => (Array.isArray(a) ? a.join("\n") : String(a || ""));
+
+/* ------------------------------------------------------------------ */
+/*  Default data (mirrors the reference CV)                            */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_DATA = {
+  "schemaVersion": 1,
+  "settings": {
+    "headerAlign": "left",
+    "fontScale": 1,
+    "accentRule": true
+  },
+  "personal": {
+    "name": "Zeeshan Tofiq",
+    "title": "Full Stack Developer | Node.js, React.js, TypeScript, MySQL",
+    "email": "zeeshan@zeeshantofiq.com",
+    "phone": "+923094377184",
+    "portfolio": "https://zeeshantofiq.com",
+    "location": ""
+  },
+  "summary": {
+    "text": "Full Stack Developer with 5+ years of experience designing, building and deploying scalable web applications in JavaScript, TypeScript and Node.js, with hands on database work across MySQL, PostgreSQL and MongoDB. Comfortable owning features across the full stack, from REST API design through to the UI layer, with production experience on AWS, Docker and GitHub Actions based CI/CD. Uses AI assisted development tools daily to speed up delivery without cutting corners on code quality, testing or security. Primary frontend framework is React.js and Next.js rather than Vue.js, but the JavaScript and TypeScript foundation carries across frameworks quickly.",
+    "certification": "Anthropic Academy certified: Claude 101, Claude Code in Action, AI Fluency, Introduction to MCP, Advance MCP."
+  },
+  "skills": [
+    { "id": "sk01", "category": "Languages", "items": "JavaScript, TypeScript" },
+    { "id": "sk02", "category": "Frontend", "items": "React.js, Next.js, React Server Components, Tailwind CSS, Material UI, Ant Design, Sass/Less, Storybook, Redux, Context API" },
+    { "id": "sk03", "category": "Backend", "items": "Node.js, Express.js, NestJS" },
+    { "id": "sk04", "category": "APIs and Integration", "items": "RESTful APIs, GraphQL, third-party integrations (HubSpot, Stripe)" },
+    { "id": "sk05", "category": "Databases", "items": "PostgreSQL, MySQL, MongoDB" },
+    { "id": "sk06", "category": "Security and Code Quality", "items": "Code review for consistency, performance and security, automated security scanning" },
+    { "id": "sk07", "category": "Automation", "items": "n8n, Zapier" },
+    { "id": "sk08", "category": "Cloud & Infra", "items": "AWS (EC2, S3, Lambda, API Gateway, CloudFormation), Cloudflare Pages, Cloudflare R2, Docker, CI/CD (GitHub Actions)" },
+    { "id": "sk09", "category": "Testing", "items": "Jest, React Testing Library, Playwright, Cypress, Vitest" },
+    { "id": "sk10", "category": "AI & Tools", "items": "Claude Code, MCP Server Integrations, GitHub Copilot, Cursor AI, OpenAI API integration, Git (Version control)" }
+  ],
+  "aiDevelopment": [
+    {
+      "id": "ai01",
+      "heading": "AI-Driven Code Review and Security Scanning",
+      "paragraph": "Built automated pull request review pipelines using Claude via GitHub Actions, enforcing consistent code quality, performance, and security checks across the codebase on every PR before merge."
+    },
+    {
+      "id": "ai02",
+      "heading": "Claude Code and MCP Server Integrations",
+      "paragraph": "Use Claude Code as an agentic coding assistant with MCP server integrations, custom subagents, slash commands, and hooks to accelerate full stack development and automate recurring engineering workflows."
+    },
+    {
+      "id": "ai03",
+      "heading": "GitHub Copilot and Cursor AI",
+      "paragraph": "Integrated into daily development workflows for AI assisted code completion, refactoring, and boilerplate generation, reducing repetitive coding tasks and improving delivery speed."
+    }
+  ],
+  "experience": [
+    {
+      "id": "ex01",
+      "company": "Technosoft Solutions",
+      "role": "Full Stack Developer",
+      "startDate": "Feb 2023",
+      "endDate": "Present",
+      "bullets": [
+        "Design, develop, and deploy production grade healthcare platforms using React.js, Next.js, Node.js, NestJS, TypeScript, MongoDB, PostgreSQL, and AWS, owning features from architecture through production deployment.",
+        "Implement and maintain RESTful and GraphQL API integrations connecting frontend applications to backend services and third party systems.",
+        "Deploy and manage applications on AWS (EC2, S3, Lambda, API Gateway), maintaining reliable uptime across healthcare SaaS clients.",
+        "Build and maintain CI/CD pipelines using Docker and GitHub Actions, ensuring reliable, on schedule deployments.",
+        "Conduct code reviews across the team's React.js, Next.js, and Node.js codebase, evaluating changes for consistency, performance, and security before merge.",
+        "Troubleshoot, debug, and resolve issues across existing applications and infrastructure, working directly with clients to clarify requirements and confirm fixes."
+      ]
+    },
+    {
+      "id": "ex02",
+      "company": "CBSOL",
+      "role": "Full Stack Developer",
+      "startDate": "Jun 2021",
+      "endDate": "Jan 2023",
+      "bullets": [
+        "Developed and maintained production web applications using React.js, Node.js, Express.js, and MongoDB across multiple client projects.",
+        "Troubleshot, debugged, and resolved issues in existing applications, improving performance and cross browser compatibility.",
+        "Collaborated with senior engineers to implement new features and ship reliable, on time bug fixes and releases."
+      ]
+    }
+  ],
+  "education": [
+    {
+      "id": "ed01",
+      "degree": "Bachelor of Science in Computer Science (BSCS)",
+      "institute": "University of Engineering and Technology Lahore (UET)",
+      "duration": "2017 - 2021"
+    }
+  ],
+  "projects": [
+    {
+      "id": "pr01",
+      "name": "Mejo (mymejo.com)",
+      "role": "Full Stack Developer",
+      "description": "Digital health companion for patients and families",
+      "bullets": [
+        "Built the Visual Narrative feature enabling patients to upload, compress, and trim images and videos using ffmpeg, with cross-platform encoding ensuring compatibility across mobile devices, desktop, and multiple operating systems.",
+        "Implemented React-based video rendering to deliver smooth, performant visual playback within a production healthcare environment."
+      ],
+      "stack": "React.js, Node.js, PostgreSQL, ffmpeg, AWS"
+    },
+    {
+      "id": "pr02",
+      "name": "Pabau",
+      "role": "Frontend Developer",
+      "description": "Clinic management software for client lifecycle automation",
+      "bullets": [
+        "Built a reusable Storybook component library using Next.js, TypeScript, and Ant Design, focused on responsive, accessible UI components.",
+        "Consumed and integrated GraphQL APIs to power dynamic, data-driven UI components across the platform.",
+        "Managed complex UI state with Redux across data-driven workflows within a large-scale Next.js monorepo.",
+        "Operated within a large-scale Bitbucket monorepo under a 10+ step CI/CD pipeline in an agile team environment."
+      ],
+      "stack": ""
+    },
+    {
+      "id": "pr03",
+      "name": "Interview Away AI",
+      "role": "Full Stack Developer",
+      "description": "AI-driven hiring automation platform",
+      "bullets": [
+        "Built a full-stack CV parsing, candidate matching, and AI-interview platform using React.js, Node.js, MySQL, and n8n workflow automation.",
+        "Integrated Whisper speech-to-text, OpenTTS, and OpenAI APIs to build automated AI interview pipelines including real-time audio transcription and AI-driven screening flows."
+      ],
+      "stack": ""
+    },
+    {
+      "id": "pr04",
+      "name": "TrainGRC",
+      "role": "Full Stack Developer",
+      "description": "Web platform for cloud auditors and GRC professionals",
+      "bullets": [
+        "Developed full-stack features using React.js, Node.js-compatible AWS services (Amplify, Lambda, API Gateway, CloudFormation, S3), and HubSpot integrations.",
+        "Implemented CI/CD pipelines for automated build and deployment workflows."
+      ],
+      "stack": ""
+    }
+  ]
+};
+
+const EMPTY_DATA = {
+  schemaVersion: SCHEMA_VERSION,
+  settings: { headerAlign: "left", fontScale: 1, accentRule: true },
+  personal: { name: "", title: "", email: "", phone: "", portfolio: "", location: "" },
+  summary: { text: "", certification: "" },
+  skills: [],
+  aiDevelopment: [],
+  experience: [],
+  education: [],
+  projects: [],
+};
+
+/* ------------------------------------------------------------------ */
+/*  Schema: validation + normalisation                                 */
+/* ------------------------------------------------------------------ */
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isStr = (v) => typeof v === "string";
+
+function validateCV(raw) {
+  const errors = [];
+  const warnings = [];
+
+  if (!isObj(raw)) {
+    return { errors: ["The file must contain a JSON object at the top level."], warnings };
+  }
+
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== SCHEMA_VERSION) {
+    warnings.push(`schemaVersion is ${raw.schemaVersion}; this builder expects ${SCHEMA_VERSION}. Import will continue.`);
+  }
+
+  // personal
+  if (!isObj(raw.personal)) {
+    errors.push('"personal" is missing or is not an object.');
+  } else {
+    if (!isStr(raw.personal.name) || !raw.personal.name.trim()) errors.push('"personal.name" is required and must be a non-empty string.');
+    ["title", "email", "phone", "portfolio", "location"].forEach((k) => {
+      if (raw.personal[k] !== undefined && !isStr(raw.personal[k])) errors.push(`"personal.${k}" must be a string.`);
+    });
+    if (!raw.personal.email) warnings.push('"personal.email" is empty. The contact line will look incomplete.');
+  }
+
+  // summary
+  if (raw.summary !== undefined) {
+    if (!isObj(raw.summary)) errors.push('"summary" must be an object with "text" and "certification".');
+    else {
+      if (raw.summary.text !== undefined && !isStr(raw.summary.text)) errors.push('"summary.text" must be a string.');
+      if (raw.summary.certification !== undefined && !isStr(raw.summary.certification)) errors.push('"summary.certification" must be a string.');
+    }
+  }
+
+  const arrayRules = [
+    { key: "skills", required: ["category"], strings: ["category", "items"] },
+    { key: "aiDevelopment", required: ["heading"], strings: ["heading", "paragraph"] },
+    { key: "experience", required: ["company"], strings: ["company", "role", "startDate", "endDate"], bullets: true },
+    { key: "education", required: ["degree"], strings: ["degree", "institute", "duration"] },
+    { key: "projects", required: ["name"], strings: ["name", "role", "description", "stack"], bullets: true },
+  ];
+
+  arrayRules.forEach(({ key, required, strings, bullets }) => {
+    if (raw[key] === undefined) {
+      warnings.push(`"${key}" is missing. That section will be empty.`);
+      return;
+    }
+    if (!Array.isArray(raw[key])) {
+      errors.push(`"${key}" must be an array.`);
+      return;
+    }
+    raw[key].forEach((item, i) => {
+      const at = `${key}[${i}]`;
+      if (!isObj(item)) {
+        errors.push(`${at} must be an object.`);
+        return;
+      }
+      required.forEach((r) => {
+        if (!isStr(item[r]) || !item[r].trim()) errors.push(`${at}.${r} is required and must be a non-empty string.`);
+      });
+      strings.forEach((s) => {
+        if (item[s] !== undefined && !isStr(item[s])) errors.push(`${at}.${s} must be a string.`);
+      });
+      if (bullets && item.bullets !== undefined) {
+        if (!Array.isArray(item.bullets) && !isStr(item.bullets)) {
+          errors.push(`${at}.bullets must be an array of strings (a single string is also accepted).`);
+        } else if (Array.isArray(item.bullets) && item.bullets.some((b) => !isStr(b))) {
+          errors.push(`${at}.bullets must contain strings only.`);
+        }
+      }
+    });
+  });
+
+  return { errors, warnings };
+}
+
+function normalizeCV(raw) {
+  const src = isObj(raw) ? raw : {};
+  const p = isObj(src.personal) ? src.personal : {};
+  const s = isObj(src.summary) ? src.summary : {};
+  const set = isObj(src.settings) ? src.settings : {};
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  const str = (v) => (isStr(v) ? v : "");
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    settings: {
+      headerAlign: set.headerAlign === "center" ? "center" : "left",
+      fontScale: typeof set.fontScale === "number" && set.fontScale >= 0.85 && set.fontScale <= 1.15 ? set.fontScale : 1,
+      accentRule: set.accentRule !== false,
+    },
+    personal: {
+      name: str(p.name), title: str(p.title), email: str(p.email),
+      phone: str(p.phone), portfolio: str(p.portfolio), location: str(p.location),
+    },
+    summary: { text: str(s.text), certification: str(s.certification) },
+    skills: arr(src.skills).map((x) => ({ id: str(x.id) || uid(), category: str(x.category), items: str(x.items) })),
+    aiDevelopment: arr(src.aiDevelopment).map((x) => ({ id: str(x.id) || uid(), heading: str(x.heading), paragraph: str(x.paragraph) })),
+    experience: arr(src.experience).map((x) => ({
+      id: str(x.id) || uid(), company: str(x.company), role: str(x.role),
+      startDate: str(x.startDate), endDate: str(x.endDate),
+      bullets: Array.isArray(x.bullets) ? x.bullets.filter(isStr) : linesToArr(x.bullets || x.description),
+    })),
+    education: arr(src.education).map((x) => ({ id: str(x.id) || uid(), degree: str(x.degree), institute: str(x.institute), duration: str(x.duration) })),
+    projects: arr(src.projects).map((x) => ({
+      id: str(x.id) || uid(), name: str(x.name), role: str(x.role), description: str(x.description),
+      bullets: Array.isArray(x.bullets) ? x.bullets.filter(isStr) : linesToArr(x.bullets),
+      stack: str(x.stack),
+    })),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Storage (persists templates; degrades to memory silently)          */
+/* ------------------------------------------------------------------ */
+
+const memoryStore = new Map();
+const storage = {
+  async get(key) {
+    try {
+      const r = await window.storage.get(key);
+      return r && r.value ? JSON.parse(r.value) : null;
+    } catch {
+      return memoryStore.has(key) ? memoryStore.get(key) : null;
+    }
+  },
+  async set(key, value) {
+    try {
+      const r = await window.storage.set(key, JSON.stringify(value));
+      if (!r) throw new Error("no result");
+      return true;
+    } catch {
+      memoryStore.set(key, value);
+      return false;
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/*  Download helpers                                                   */
+/* ------------------------------------------------------------------ */
+
+function downloadJSON(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+const slug = (s) => (s || "cv").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+/* ------------------------------------------------------------------ */
+/*  Document stylesheet (screen preview + print)                       */
+/* ------------------------------------------------------------------ */
+
+const DocStyles = () => (
+  <style>{`
+    .cv-page {
+      width: 210mm;
+      background: #fff;
+      padding: 13mm 15mm;
+      box-sizing: border-box;
+      position: relative;
+      box-shadow: 0 1px 2px rgba(28,25,23,.08), 0 12px 34px rgba(28,25,23,.14);
+    }
+    .cv-root {
+      font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+      color: #000;
+      font-size: calc(10.5pt * var(--fs, 1));
+      line-height: 1.34;
+      -webkit-font-smoothing: antialiased;
+    }
+    .cv-name {
+      font-size: calc(19pt * var(--fs, 1));
+      font-weight: 700;
+      letter-spacing: .02em;
+      text-transform: uppercase;
+      margin: 0 0 2pt;
+      line-height: 1.15;
+    }
+    .cv-title { font-size: calc(10.5pt * var(--fs, 1)); margin-bottom: 2pt; }
+    .cv-contact { font-size: calc(10pt * var(--fs, 1)); }
+    .cv-contact a { color: #1155cc; text-decoration: underline; }
+    .cv-sec { margin-top: calc(11pt * var(--fs, 1)); }
+    .cv-sec-title {
+      font-size: calc(12.5pt * var(--fs, 1));
+      font-weight: 700;
+      margin: 0 0 1pt;
+      break-after: avoid; page-break-after: avoid;
+    }
+    .cv-rule { border-bottom: 1.1px solid #000; margin-bottom: calc(5pt * var(--fs, 1)); }
+    .cv-para { margin: 0 0 calc(5pt * var(--fs, 1)); text-align: left; }
+    .cv-skills { width: 100%; border-collapse: collapse; }
+    .cv-skills td { vertical-align: top; padding: 0 0 calc(3pt * var(--fs, 1)); break-inside: avoid; page-break-inside: avoid; }
+    .cv-skills td.k { width: 27%; font-weight: 700; padding-right: 8pt; }
+    .cv-list { margin: 0; padding-left: calc(15pt * var(--fs, 1)); }
+    .cv-list li { margin-bottom: calc(3pt * var(--fs, 1)); }
+    .cv-block { break-inside: avoid; page-break-inside: avoid; margin-bottom: calc(7pt * var(--fs, 1)); }
+    .cv-block:last-child { margin-bottom: 0; }
+    .cv-entry-head { font-weight: 700; margin-bottom: calc(2pt * var(--fs, 1)); }
+    .cv-entry-sub { margin-bottom: calc(2pt * var(--fs, 1)); }
+    .cv-ai-head { font-weight: 700; }
+    .cv-empty { color: #9b9691; font-style: italic; }
+
+    .page-guide {
+      position: absolute; left: 0; right: 0; height: 0;
+      border-top: 1px dashed rgba(15,76,76,.45);
+      pointer-events: none;
+    }
+    .page-guide span {
+      position: absolute; right: 4px; top: 3px;
+      font: 500 9px/1 ui-sans-serif, system-ui, sans-serif;
+      color: rgba(15,76,76,.7); letter-spacing: .04em; text-transform: uppercase;
+    }
+
+    @page { size: A4; margin: 13mm 15mm; }
+
+    @media print {
+      html, body { background: #fff !important; }
+      .no-print { display: none !important; }
+      .app-shell, .app-body, .preview-scroll {
+        display: block !important; height: auto !important; max-height: none !important;
+        overflow: visible !important; background: #fff !important; padding: 0 !important;
+        margin: 0 !important; border: 0 !important;
+      }
+      .cv-scale, .print-fit {
+        transform: none !important; width: auto !important; height: auto !important; margin: 0 !important;
+      }
+      .cv-page {
+        width: auto !important; min-height: 0 !important; padding: 0 !important;
+        margin: 0 !important; box-shadow: none !important; border: 0 !important;
+      }
+      .page-guide { display: none !important; }
+      .cv-root { font-size: calc(10.5pt * var(--fs, 1)); }
+      a { text-decoration: none; color: #1155cc; }
+    }
+  `}</style>
+);
+
+/* ------------------------------------------------------------------ */
+/*  CV document                                                        */
+/* ------------------------------------------------------------------ */
+
+const Section = ({ title, children }) => (
+  <section className="cv-sec">
+    <h2 className="cv-sec-title">{title}</h2>
+    <div className="cv-rule" />
+    {children}
+  </section>
+);
+
+function CVDocument({ data }) {
+  const { personal: p, summary, settings } = data;
+  const align = settings.headerAlign;
+  const contactBits = [p.email, p.phone].filter(Boolean);
+
+  return (
+    <div className="cv-root" style={{ "--fs": settings.fontScale }}>
+      <header style={{ textAlign: align }}>
+        <h1 className="cv-name">{p.name || <span className="cv-empty">Your name</span>}</h1>
+        {p.title && <div className="cv-title">{p.title}</div>}
+        {contactBits.length > 0 && <div className="cv-contact">{contactBits.join(" | ")}</div>}
+        {p.portfolio && (
+          <div className="cv-contact">
+            Portfolio: <a href={p.portfolio}>{p.portfolio}</a>
+          </div>
+        )}
+        {p.location && <div className="cv-contact">{p.location}</div>}
+      </header>
+
+      {(summary.text || summary.certification) && (
+        <Section title="Professional Summary">
+          {summary.text && <p className="cv-para">{summary.text}</p>}
+          {summary.certification && <p className="cv-para" style={{ marginBottom: 0 }}>{summary.certification}</p>}
+        </Section>
+      )}
+
+      {data.skills.length > 0 && (
+        <Section title="Technical Skills">
+          <table className="cv-skills">
+            <tbody>
+              {data.skills.map((s) => (
+                <tr key={s.id}>
+                  <td className="k">{s.category}</td>
+                  <td>{s.items}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+
+      {data.aiDevelopment.length > 0 && (
+        <Section title="AI-Augmented Development">
+          <ul className="cv-list">
+            {data.aiDevelopment.map((a) => (
+              <li key={a.id} className="cv-block">
+                <span className="cv-ai-head">{a.heading}</span>
+                {a.paragraph && <div>{a.paragraph}</div>}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {data.experience.length > 0 && (
+        <Section title="Professional Experience">
+          {data.experience.map((e) => {
+            const dates = [e.startDate, e.endDate].filter(Boolean).join(" \u2013 ");
+            const head = [[e.company, e.role].filter(Boolean).join(" \u2014 "), dates].filter(Boolean).join(" | ");
+            return (
+              <div key={e.id} className="cv-block">
+                <div className="cv-entry-head">{head}</div>
+                {e.bullets.length > 0 && (
+                  <ul className="cv-list">
+                    {e.bullets.map((b, i) => <li key={i}>{b}</li>)}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+        </Section>
+      )}
+
+      {data.education.length > 0 && (
+        <Section title="Education">
+          {data.education.map((ed) => (
+            <div key={ed.id} className="cv-block">
+              <div className="cv-entry-head">{ed.degree}</div>
+              {(ed.institute || ed.duration) && (
+                <div>{[ed.institute, ed.duration].filter(Boolean).join(": ")}</div>
+              )}
+            </div>
+          ))}
+        </Section>
+      )}
+
+      {data.projects.length > 0 && (
+        <Section title="Key Projects">
+          {data.projects.map((pr) => {
+            const head = [pr.name, pr.role].filter(Boolean).join(" \u2014 ");
+            return (
+              <div key={pr.id} className="cv-block">
+                <div className="cv-entry-sub">
+                  <strong>{head}</strong>
+                  {pr.description ? ` \u2014 ${pr.description}` : ""}
+                </div>
+                {(pr.bullets.length > 0 || pr.stack) && (
+                  <ul className="cv-list">
+                    {pr.bullets.map((b, i) => <li key={i}>{b}</li>)}
+                    {pr.stack && <li>Stack: {pr.stack}</li>}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+        </Section>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Small UI primitives                                                */
+/* ------------------------------------------------------------------ */
+
+const Btn = ({ variant = "ghost", size = "md", className = "", ...rest }) => {
+  const base = "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed";
+  const sizes = { sm: "text-xs px-2 py-1", md: "text-sm px-3 py-1.5", icon: "p-1.5" };
+  const styles = {
+    primary: "text-white",
+    solid: "bg-stone-900 text-white hover:bg-stone-700",
+    outline: "border border-stone-300 bg-white text-stone-700 hover:bg-stone-50",
+    ghost: "text-stone-600 hover:bg-stone-100 hover:text-stone-900",
+    danger: "text-white",
+  };
+  const inline =
+    variant === "primary" ? { background: C.accent } :
+    variant === "danger" ? { background: C.danger } : undefined;
+  return (
+    <button
+      {...rest}
+      style={{ ...inline, ...(rest.style || {}) }}
+      className={`${base} ${sizes[size]} ${styles[variant] || styles.ghost} ${className}`}
+    />
+  );
+};
+
+const Field = ({ label, hint, children }) => (
+  <label className="block mb-3">
+    <span className="block text-xs font-semibold tracking-wide text-stone-600 mb-1">{label}</span>
+    {children}
+    {hint && <span className="block text-[11px] text-stone-400 mt-1">{hint}</span>}
+  </label>
+);
+
+const inputCls =
+  "w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-stone-500 focus:ring-2 focus:ring-stone-200";
+
+const Text = (props) => <input type="text" {...props} className={inputCls} />;
+const Area = ({ rows = 3, ...props }) => <textarea rows={rows} {...props} className={`${inputCls} resize-y leading-relaxed`} />;
+
+function Accordion({ title, count, open, onToggle, children }) {
+  return (
+    <div className="border-b border-stone-200">
+      <button
+        onClick={onToggle}
+        className="w-full flex items-center gap-2 px-4 py-3 text-left hover:bg-stone-50 focus:outline-none focus-visible:bg-stone-50"
+        aria-expanded={open}
+      >
+        <ChevronRight size={15} className={`text-stone-400 transition-transform ${open ? "rotate-90" : ""}`} />
+        <span className="text-sm font-semibold text-stone-800 flex-1">{title}</span>
+        {count !== undefined && (
+          <span className="text-[11px] font-medium text-stone-500 tabular-nums rounded-full bg-stone-100 px-2 py-0.5">{count}</span>
+        )}
+      </button>
+      {open && <div className="px-4 pb-5">{children}</div>}
+    </div>
+  );
+}
+
+function ItemCard({ title, index, total, onUp, onDown, onDelete, children }) {
+  return (
+    <div className="rounded-lg border border-stone-200 bg-stone-50 mb-3">
+      <div className="flex items-center gap-1 px-3 py-2 border-b border-stone-200">
+        <span className="text-xs font-semibold text-stone-700 flex-1 truncate">
+          {title || <span className="text-stone-400 font-normal">Untitled</span>}
+        </span>
+        <Btn size="icon" onClick={onUp} disabled={index === 0} aria-label="Move up"><ChevronUp size={14} /></Btn>
+        <Btn size="icon" onClick={onDown} disabled={index === total - 1} aria-label="Move down"><ChevronDown size={14} /></Btn>
+        <Btn size="icon" onClick={onDelete} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={14} /></Btn>
+      </div>
+      <div className="p-3 bg-white rounded-b-lg">{children}</div>
+    </div>
+  );
+}
+
+function Modal({ open, title, onClose, children, wide }) {
+  useEffect(() => {
+    if (!open) return;
+    const h = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [open, onClose]);
+  if (!open) return null;
+  return (
+    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(28,25,23,.45)" }} onMouseDown={onClose}>
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        className={`bg-white rounded-xl shadow-2xl w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh] flex flex-col`}
+      >
+        <div className="flex items-center gap-3 px-5 py-3.5 border-b border-stone-200">
+          <h3 className="text-sm font-semibold text-stone-900 flex-1">{title}</h3>
+          <Btn size="icon" onClick={onClose} aria-label="Close"><X size={16} /></Btn>
+        </div>
+        <div className="overflow-y-auto px-5 py-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  JSON guide content                                                 */
+/* ------------------------------------------------------------------ */
+
+const FIELD_GUIDE = [
+  ["personal.name", "string, required", "Shown in uppercase at the top of the page."],
+  ["personal.title", "string", "The headline under your name."],
+  ["personal.email", "string", "First item on the contact line."],
+  ["personal.phone", "string", "Second item on the contact line, separated by a pipe."],
+  ["personal.portfolio", "string", "Rendered as a link on its own line."],
+  ["personal.location", "string, optional", "Extra line under the contact details. Leave empty to hide it."],
+  ["summary.text", "string", "The Professional Summary paragraph."],
+  ["summary.certification", "string", "Certification sentence printed under the summary."],
+  ["skills[].category", "string, required", "Left column label, for example Frontend."],
+  ["skills[].items", "string", "Right column value, a comma separated list."],
+  ["aiDevelopment[].heading", "string, required", "Bold lead-in of the bullet."],
+  ["aiDevelopment[].paragraph", "string", "Body text under the heading."],
+  ["experience[].company", "string, required", "Company name."],
+  ["experience[].role", "string", "Job title."],
+  ["experience[].startDate", "string", "Free text, for example Feb 2023."],
+  ["experience[].endDate", "string", "Free text, for example Present."],
+  ["experience[].bullets", "string[]", "One string per bullet point."],
+  ["education[].degree", "string, required", "Degree or qualification."],
+  ["education[].institute", "string", "Institution name."],
+  ["education[].duration", "string", "For example 2017 - 2021."],
+  ["projects[].name", "string, required", "Project name."],
+  ["projects[].role", "string", "Your role on the project."],
+  ["projects[].description", "string", "Short line printed on the same row as the name."],
+  ["projects[].bullets", "string[]", "One string per bullet point."],
+  ["projects[].stack", "string", "Optional. Printed as a final Stack bullet."],
+  ["settings.headerAlign", '"left" or "center"', "Alignment of the name and contact block."],
+  ["settings.fontScale", "number 0.85 to 1.15", "Scales the whole document to fit more or less on a page."],
+];
+
+const MINI_EXAMPLE = `{
+  "schemaVersion": 1,
+  "settings": { "headerAlign": "left", "fontScale": 1 },
+  "personal": {
+    "name": "Zeeshan Tofiq",
+    "title": "Full Stack Developer | Node.js, React.js, TypeScript",
+    "email": "zeeshan@zeeshantofiq.com",
+    "phone": "+923094377184",
+    "portfolio": "https://zeeshantofiq.com",
+    "location": ""
+  },
+  "summary": {
+    "text": "Full Stack Developer with 5+ years of experience...",
+    "certification": "Anthropic Academy certified: Claude 101, AI Fluency."
+  },
+  "skills": [
+    { "category": "Frontend", "items": "React.js, Next.js, Tailwind CSS" }
+  ],
+  "aiDevelopment": [
+    { "heading": "AI-Driven Code Review", "paragraph": "Built automated PR review pipelines..." }
+  ],
+  "experience": [
+    {
+      "company": "Technosoft Solutions",
+      "role": "Full Stack Developer",
+      "startDate": "Feb 2023",
+      "endDate": "Present",
+      "bullets": ["Design, develop and deploy production grade platforms..."]
+    }
+  ],
+  "education": [
+    { "degree": "BSCS", "institute": "UET Lahore", "duration": "2017 - 2021" }
+  ],
+  "projects": [
+    {
+      "name": "Mejo",
+      "role": "Full Stack Developer",
+      "description": "Digital health companion",
+      "bullets": ["Built the Visual Narrative feature..."],
+      "stack": "React.js, Node.js, PostgreSQL"
+    }
+  ]
+}`;
+
+/* ------------------------------------------------------------------ */
+/*  App                                                                */
+/* ------------------------------------------------------------------ */
+
+export default function CVBuilder() {
+  const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
+  const [templates, setTemplates] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [dirty, setDirty] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [persistent, setPersistent] = useState(true);
+
+  const [tab, setTab] = useState("manual");
+  const [openSections, setOpenSections] = useState({ personal: true });
+  const [zoom, setZoom] = useState(0.82);
+  const [mobileView, setMobileView] = useState("edit");
+  const [toast, setToast] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [renaming, setRenaming] = useState(null);
+  const [nameDraft, setNameDraft] = useState("");
+  const [importReport, setImportReport] = useState(null);
+  const [jsonText, setJsonText] = useState("");
+  const [pageCount, setPageCount] = useState(1);
+  const [sheetH, setSheetH] = useState(0);
+
+  const fileRef = useRef(null);
+  const pageRef = useRef(null);
+  const contentRef = useRef(null);
+
+  /* ---------- load workspace ---------- */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const saved = await storage.get(STORAGE_KEY);
+      if (cancelled) return;
+      if (saved && Array.isArray(saved.templates) && saved.templates.length) {
+        setTemplates(saved.templates);
+        const active = saved.templates.find((t) => t.id === saved.activeId) || saved.templates[0];
+        setActiveId(active.id);
+        setData(normalizeCV(active.data));
+      } else {
+        const first = { id: uid(), name: "Full Stack Developer - Main CV", updatedAt: Date.now(), data: normalizeCV(DEFAULT_DATA) };
+        setTemplates([first]);
+        setActiveId(first.id);
+        setData(first.data);
+        const ok = await storage.set(STORAGE_KEY, { activeId: first.id, templates: [first] });
+        if (!ok && !cancelled) setPersistent(false);
+      }
+      setReady(true);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const flash = useCallback((msg, tone = "ok") => {
+    setToast({ msg, tone });
+    setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  /* ---------- persistence ---------- */
+  const persist = useCallback(async (list, active) => {
+    const ok = await storage.set(STORAGE_KEY, { activeId: active, templates: list });
+    setPersistent(ok);
+    return ok;
+  }, []);
+
+  const saveCurrent = useCallback(async () => {
+    if (!activeId) return;
+    const list = templates.map((t) => (t.id === activeId ? { ...t, data, updatedAt: Date.now() } : t));
+    setTemplates(list);
+    setDirty(false);
+    const ok = await persist(list, activeId);
+    flash(ok ? "Saved" : "Saved for this session only", ok ? "ok" : "warn");
+  }, [activeId, templates, data, persist, flash]);
+
+  /* ---------- page count measurement ---------- */
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    const measure = () => {
+      const mmToPx = 96 / 25.4;
+      const perPage = (297 - 26) * mmToPx;
+      setPageCount(Math.max(1, Math.ceil(el.getBoundingClientRect().height / perPage - 0.01)));
+      if (pageRef.current) setSheetH(pageRef.current.getBoundingClientRect().height);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [data, ready]);
+
+  /* ---------- mutation helpers ---------- */
+  const mutate = useCallback((fn) => {
+    setData((d) => { const next = fn(structuredClone(d)); return next; });
+    setDirty(true);
+  }, []);
+
+  const setPersonal = (k, v) => mutate((d) => { d.personal[k] = v; return d; });
+  const setSummary = (k, v) => mutate((d) => { d.summary[k] = v; return d; });
+  const setSetting = (k, v) => mutate((d) => { d.settings[k] = v; return d; });
+
+  const listAdd = (key, item) => mutate((d) => { d[key].push({ id: uid(), ...item }); return d; });
+  const listSet = (key, id, patch) => mutate((d) => {
+    const i = d[key].findIndex((x) => x.id === id);
+    if (i >= 0) d[key][i] = { ...d[key][i], ...patch };
+    return d;
+  });
+  const listMove = (key, id, dir) => mutate((d) => {
+    const i = d[key].findIndex((x) => x.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= d[key].length) return d;
+    [d[key][i], d[key][j]] = [d[key][j], d[key][i]];
+    return d;
+  });
+  const listRemove = (key, id) => mutate((d) => { d[key] = d[key].filter((x) => x.id !== id); return d; });
+
+  const askDelete = (label, onYes) =>
+    setConfirm({
+      title: `Delete ${label}?`,
+      body: "This cannot be undone. Unsaved changes to other sections are kept.",
+      confirmLabel: "Delete",
+      danger: true,
+      onYes,
+    });
+
+  /* ---------- templates ---------- */
+  const switchTemplate = (id) => {
+    const go = () => {
+      const t = templates.find((x) => x.id === id);
+      if (!t) return;
+      setActiveId(id);
+      setData(normalizeCV(t.data));
+      setDirty(false);
+      persist(templates, id);
+      setShowTemplates(false);
+    };
+    if (dirty) {
+      setConfirm({
+        title: "Switch template without saving?",
+        body: "The current template has unsaved changes. They will be lost.",
+        confirmLabel: "Switch anyway",
+        danger: true,
+        onYes: go,
+      });
+    } else go();
+  };
+
+  const createTemplate = async (name, seed) => {
+    const t = { id: uid(), name: name.trim() || "Untitled CV", updatedAt: Date.now(), data: normalizeCV(seed) };
+    const list = [...templates, t];
+    setTemplates(list);
+    setActiveId(t.id);
+    setData(t.data);
+    setDirty(false);
+    await persist(list, t.id);
+    flash(`Created "${t.name}"`);
+  };
+
+  const duplicateTemplate = async (id) => {
+    const t = templates.find((x) => x.id === id);
+    if (!t) return;
+    await createTemplate(`${t.name} (copy)`, t.data);
+  };
+
+  const renameTemplate = async () => {
+    const list = templates.map((t) => (t.id === renaming ? { ...t, name: nameDraft.trim() || t.name } : t));
+    setTemplates(list);
+    await persist(list, activeId);
+    setRenaming(null);
+    flash("Renamed");
+  };
+
+  const deleteTemplate = (id) => {
+    const t = templates.find((x) => x.id === id);
+    setConfirm({
+      title: `Delete "${t?.name}"?`,
+      body: "The saved CV data for this template is removed permanently.",
+      confirmLabel: "Delete template",
+      danger: true,
+      onYes: async () => {
+        const list = templates.filter((x) => x.id !== id);
+        if (!list.length) {
+          const fresh = { id: uid(), name: "Untitled CV", updatedAt: Date.now(), data: normalizeCV(EMPTY_DATA) };
+          list.push(fresh);
+        }
+        const nextActive = id === activeId ? list[0].id : activeId;
+        setTemplates(list);
+        setActiveId(nextActive);
+        if (id === activeId) { setData(normalizeCV(list[0].data)); setDirty(false); }
+        await persist(list, nextActive);
+        flash("Template deleted");
+      },
+    });
+  };
+
+  /* ---------- JSON ---------- */
+  const applyImport = (raw) => {
+    const { errors, warnings } = validateCV(raw);
+    if (errors.length) {
+      setImportReport({ errors, warnings, ok: false });
+      return;
+    }
+    setData(normalizeCV(raw));
+    setDirty(true);
+    setImportReport({ errors: [], warnings, ok: true });
+    setTab("manual");
+    flash("CV imported");
+  };
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) {
+        setImportReport({ ok: false, warnings: [], errors: [`The file is not valid JSON. ${e.message}`] });
+        return;
+      }
+      applyImport(parsed);
+    } catch {
+      setImportReport({ ok: false, warnings: [], errors: ["The file could not be read. Try selecting it again."] });
+    }
+  };
+
+  const exportCurrent = () => {
+    const name = templates.find((t) => t.id === activeId)?.name || data.personal.name;
+    downloadJSON(data, `${slug(name)}.json`);
+    flash("JSON exported");
+  };
+
+  const activeName = templates.find((t) => t.id === activeId)?.name || "Untitled CV";
+
+  /* ---------- print ---------- */
+  const printPDF = () => {
+    setShowTemplates(false);
+    setTimeout(() => window.print(), 60);
+  };
+
+  /* ---------- keyboard ---------- */
+  useEffect(() => {
+    const h = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveCurrent(); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") { e.preventDefault(); printPDF(); }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [saveCurrent]);
+
+  const toggle = (k) => setOpenSections((s) => ({ ...s, [k]: !s[k] }));
+
+  const pageGuides = useMemo(() => {
+    const guides = [];
+    for (let i = 1; i < pageCount; i++) guides.push(i);
+    return guides;
+  }, [pageCount]);
+
+  if (!ready) {
+    return (
+      <div className="h-screen flex items-center justify-center" style={{ background: C.workspace }}>
+        <div className="text-sm text-stone-500">Loading your workspace...</div>
+      </div>
+    );
+  }
+
+  /* ================================================================ */
+
+  return (
+    <div className="app-shell h-screen flex flex-col" style={{ background: C.workspace, color: C.ink }}>
+      <DocStyles />
+
+      {/* ---------------- Header ---------------- */}
+      <header className="no-print flex items-center gap-2 px-3 sm:px-4 h-14 bg-white border-b border-stone-200 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="h-7 w-7 rounded-md flex items-center justify-center" style={{ background: C.accent }}>
+            <FileText size={15} className="text-white" />
+          </div>
+          <span className="font-semibold text-sm tracking-tight hidden sm:inline">CV Builder</span>
+        </div>
+
+        <div className="h-6 w-px bg-stone-200 mx-1 hidden sm:block" />
+
+        <button
+          onClick={() => setShowTemplates(true)}
+          className="flex items-center gap-2 min-w-0 rounded-md border border-stone-300 px-2.5 py-1.5 text-sm hover:bg-stone-50 max-w-[46vw] sm:max-w-xs"
+        >
+          <Layers size={14} className="text-stone-500 shrink-0" />
+          <span className="truncate">{activeName}</span>
+          {dirty && <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: C.accent }} title="Unsaved changes" />}
+          <ChevronDown size={14} className="text-stone-400 shrink-0" />
+        </button>
+
+        <div className="flex-1" />
+
+        <Btn variant="outline" onClick={saveCurrent} className="hidden sm:inline-flex">
+          <Save size={14} /> Save
+        </Btn>
+        <Btn variant="outline" onClick={exportCurrent} className="hidden md:inline-flex">
+          <FileJson size={14} /> Export JSON
+        </Btn>
+        <Btn variant="primary" onClick={printPDF}>
+          <Download size={14} /> <span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span>
+        </Btn>
+      </header>
+
+      {/* ---------------- Body ---------------- */}
+      <div className="app-body flex-1 flex overflow-hidden">
+
+        {/* ---------- Left panel ---------- */}
+        <aside
+          className={`no-print w-full lg:w-[420px] xl:w-[460px] shrink-0 bg-white border-r border-stone-200 flex-col ${mobileView === "edit" ? "flex" : "hidden"} lg:flex`}
+        >
+          <div className="flex border-b border-stone-200 shrink-0">
+            {[["manual", "Manual", PanelLeft], ["json", "Upload JSON", FileJson]].map(([k, label, Icon]) => (
+              <button
+                key={k}
+                onClick={() => setTab(k)}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium border-b-2 transition-colors"
+                style={{
+                  borderColor: tab === k ? C.accent : "transparent",
+                  color: tab === k ? C.accent : "#78716C",
+                }}
+              >
+                <Icon size={14} /> {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto">
+            {tab === "manual" ? (
+              <ManualForm
+                data={data}
+                openSections={openSections}
+                toggle={toggle}
+                setPersonal={setPersonal}
+                setSummary={setSummary}
+                setSetting={setSetting}
+                listAdd={listAdd}
+                listSet={listSet}
+                listMove={listMove}
+                listRemove={listRemove}
+                askDelete={askDelete}
+              />
+            ) : (
+              <JsonPanel
+                fileRef={fileRef}
+                handleFile={handleFile}
+                jsonText={jsonText}
+                setJsonText={setJsonText}
+                applyImport={applyImport}
+                setImportReport={setImportReport}
+                onGuide={() => setShowGuide(true)}
+                onSample={() => { downloadJSON(DEFAULT_DATA, "cv-sample.json"); flash("Sample downloaded"); }}
+                onExport={exportCurrent}
+                report={importReport}
+              />
+            )}
+          </div>
+        </aside>
+
+        {/* ---------- Preview ---------- */}
+        <main className={`preview-scroll flex-1 overflow-auto ${mobileView === "preview" ? "block" : "hidden"} lg:block`}>
+          <div className="no-print sticky top-0 z-10 flex items-center gap-2 px-4 py-2 bg-white/85 backdrop-blur border-b border-stone-200">
+            <span className="text-xs text-stone-500 tabular-nums">
+              {pageCount} {pageCount === 1 ? "page" : "pages"} at A4
+            </span>
+            <div className="flex-1" />
+            <Btn size="icon" variant="outline" onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.08).toFixed(2)))} aria-label="Zoom out"><Minus size={13} /></Btn>
+            <span className="text-xs text-stone-600 tabular-nums w-11 text-center">{Math.round(zoom * 100)}%</span>
+            <Btn size="icon" variant="outline" onClick={() => setZoom((z) => Math.min(1.5, +(z + 0.08).toFixed(2)))} aria-label="Zoom in"><Plus size={13} /></Btn>
+            <Btn size="sm" variant="outline" onClick={() => setZoom(0.82)}>Fit</Btn>
+            <Btn size="sm" variant="primary" onClick={printPDF} className="hidden sm:inline-flex"><Printer size={13} /> PDF</Btn>
+          </div>
+
+          <div className="p-4 sm:p-8 flex justify-center">
+            <div className="print-fit" style={{ width: `calc(210mm * ${zoom})`, height: sheetH ? sheetH * zoom : "auto" }}>
+            <div
+              className="cv-scale"
+              style={{ transform: `scale(${zoom})`, transformOrigin: "top left", width: "210mm" }}
+            >
+              <div className="cv-page" ref={pageRef}>
+                <div ref={contentRef}>
+                  <CVDocument data={data} />
+                </div>
+                {pageGuides.map((i) => (
+                  <div
+                    key={i}
+                    className="page-guide"
+                    style={{ top: `calc(13mm + ${i} * (297mm - 26mm))` }}
+                  >
+                    <span>Page {i + 1}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            </div>
+          </div>
+
+          <div className="no-print pb-10 px-8 flex justify-center">
+            <p className="text-[11px] text-stone-500 max-w-md text-center leading-relaxed">
+              Download PDF opens your browser print dialog. Choose "Save as PDF", keep margins on Default,
+              and turn off headers and footers for a clean result. The text stays selectable.
+            </p>
+          </div>
+        </main>
+      </div>
+
+      {/* ---------- Mobile switcher ---------- */}
+      <div className="no-print lg:hidden flex border-t border-stone-200 bg-white shrink-0">
+        {[["edit", "Edit", Pencil], ["preview", "Preview", Eye]].map(([k, label, Icon]) => (
+          <button
+            key={k}
+            onClick={() => setMobileView(k)}
+            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium"
+            style={{ color: mobileView === k ? C.accent : "#78716C" }}
+          >
+            <Icon size={15} /> {label}
+          </button>
+        ))}
+      </div>
+
+      {/* ---------- Toast ---------- */}
+      {toast && (
+        <div
+          className="no-print fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm text-white shadow-lg"
+          style={{ background: toast.tone === "warn" ? "#92400E" : C.ink }}
+        >
+          {toast.tone === "warn" ? <AlertTriangle size={14} /> : <Check size={14} />} {toast.msg}
+        </div>
+      )}
+
+      {/* ---------- Templates modal ---------- */}
+      <Modal open={showTemplates} title="Templates" onClose={() => setShowTemplates(false)}>
+        <div className="space-y-1.5 mb-4">
+          {templates.map((t) => (
+            <div
+              key={t.id}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${t.id === activeId ? "border-stone-400 bg-stone-50" : "border-stone-200"}`}
+            >
+              <button onClick={() => switchTemplate(t.id)} className="flex-1 text-left min-w-0">
+                <div className="text-sm font-medium text-stone-900 truncate">{t.name}</div>
+                <div className="text-[11px] text-stone-500">
+                  {t.id === activeId ? "Open now" : `Saved ${new Date(t.updatedAt).toLocaleDateString()}`}
+                </div>
+              </button>
+              <Btn size="icon" onClick={() => { setRenaming(t.id); setNameDraft(t.name); }} aria-label="Rename"><Pencil size={13} /></Btn>
+              <Btn size="icon" onClick={() => duplicateTemplate(t.id)} aria-label="Duplicate"><Copy size={13} /></Btn>
+              <Btn size="icon" onClick={() => deleteTemplate(t.id)} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={13} /></Btn>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-3 border-t border-stone-200">
+          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, data)}>
+            <Copy size={14} /> New from current
+          </Btn>
+          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, EMPTY_DATA)}>
+            <Plus size={14} /> New blank
+          </Btn>
+          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, DEFAULT_DATA)}>
+            <RotateCcw size={14} /> New from example
+          </Btn>
+        </div>
+
+        {!persistent && (
+          <p className="mt-4 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2">
+            Templates are being kept in memory for this session only. Export your CV as JSON before closing the tab.
+          </p>
+        )}
+      </Modal>
+
+      {/* ---------- Rename modal ---------- */}
+      <Modal open={!!renaming} title="Rename template" onClose={() => setRenaming(null)}>
+        <Field label="Template name">
+          <Text
+            value={nameDraft}
+            autoFocus
+            onChange={(e) => setNameDraft(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && renameTemplate()}
+            placeholder="Frontend Developer - UK applications"
+          />
+        </Field>
+        <div className="flex justify-end gap-2">
+          <Btn variant="outline" onClick={() => setRenaming(null)}>Cancel</Btn>
+          <Btn variant="primary" onClick={renameTemplate}>Save name</Btn>
+        </div>
+      </Modal>
+
+      {/* ---------- Confirm modal ---------- */}
+      <Modal open={!!confirm} title={confirm?.title || ""} onClose={() => setConfirm(null)}>
+        <p className="text-sm text-stone-600 mb-5">{confirm?.body}</p>
+        <div className="flex justify-end gap-2">
+          <Btn variant="outline" onClick={() => setConfirm(null)}>Cancel</Btn>
+          <Btn
+            variant={confirm?.danger ? "danger" : "primary"}
+            onClick={() => { confirm?.onYes?.(); setConfirm(null); }}
+          >
+            {confirm?.confirmLabel || "Confirm"}
+          </Btn>
+        </div>
+      </Modal>
+
+      {/* ---------- JSON guide ---------- */}
+      <Modal open={showGuide} title="CV JSON format" onClose={() => setShowGuide(false)} wide>
+        <p className="text-sm text-stone-600 mb-4">
+          Every field is optional except the ones marked required. Arrays keep their order, so the order in
+          the file is the order on the page.
+        </p>
+        <div className="overflow-x-auto border border-stone-200 rounded-lg mb-5">
+          <table className="w-full text-xs">
+            <thead className="bg-stone-50 text-stone-600">
+              <tr>
+                <th className="text-left font-semibold px-3 py-2">Field</th>
+                <th className="text-left font-semibold px-3 py-2">Type</th>
+                <th className="text-left font-semibold px-3 py-2">What it does</th>
+              </tr>
+            </thead>
+            <tbody>
+              {FIELD_GUIDE.map(([f, t, d]) => (
+                <tr key={f} className="border-t border-stone-100 align-top">
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-stone-900 whitespace-nowrap">{f}</td>
+                  <td className="px-3 py-1.5 text-stone-500 whitespace-nowrap">{t}</td>
+                  <td className="px-3 py-1.5 text-stone-600">{d}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <h4 className="text-xs font-semibold text-stone-700 mb-2">Example</h4>
+        <pre className="text-[11px] leading-relaxed bg-stone-900 text-stone-100 rounded-lg p-3.5 overflow-x-auto">{MINI_EXAMPLE}</pre>
+        <div className="flex gap-2 mt-4">
+          <Btn variant="outline" onClick={() => downloadJSON(DEFAULT_DATA, "cv-sample.json")}>
+            <Download size={14} /> Download sample JSON
+          </Btn>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Manual form                                                        */
+/* ------------------------------------------------------------------ */
+
+function ManualForm({
+  data, openSections, toggle, setPersonal, setSummary, setSetting,
+  listAdd, listSet, listMove, listRemove, askDelete,
+}) {
+  const rowProps = (key, item, i, list) => ({
+    index: i,
+    total: list.length,
+    onUp: () => listMove(key, item.id, -1),
+    onDown: () => listMove(key, item.id, 1),
+  });
+
+  return (
+    <div>
+      {/* Personal */}
+      <Accordion title="Personal information" open={!!openSections.personal} onToggle={() => toggle("personal")}>
+        <Field label="Full name"><Text value={data.personal.name} onChange={(e) => setPersonal("name", e.target.value)} placeholder="Zeeshan Tofiq" /></Field>
+        <Field label="Professional title"><Text value={data.personal.title} onChange={(e) => setPersonal("title", e.target.value)} placeholder="Full Stack Developer | Node.js, React.js" /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Email"><Text value={data.personal.email} onChange={(e) => setPersonal("email", e.target.value)} placeholder="you@example.com" /></Field>
+          <Field label="Phone"><Text value={data.personal.phone} onChange={(e) => setPersonal("phone", e.target.value)} placeholder="+92 000 0000000" /></Field>
+        </div>
+        <Field label="Portfolio URL"><Text value={data.personal.portfolio} onChange={(e) => setPersonal("portfolio", e.target.value)} placeholder="https://zeeshantofiq.com" /></Field>
+        <Field label="Location" hint="Optional. Leave empty to hide this line.">
+          <Text value={data.personal.location} onChange={(e) => setPersonal("location", e.target.value)} placeholder="Lahore, Pakistan" />
+        </Field>
+      </Accordion>
+
+      {/* Summary */}
+      <Accordion title="Professional summary" open={!!openSections.summary} onToggle={() => toggle("summary")}>
+        <Field label="Summary"><Area rows={8} value={data.summary.text} onChange={(e) => setSummary("text", e.target.value)} placeholder="Full Stack Developer with 5+ years of experience..." /></Field>
+        <Field label="Certification" hint="Printed as a separate paragraph under the summary.">
+          <Area rows={3} value={data.summary.certification} onChange={(e) => setSummary("certification", e.target.value)} placeholder="Anthropic Academy certified: Claude 101, AI Fluency..." />
+        </Field>
+      </Accordion>
+
+      {/* Skills */}
+      <Accordion title="Technical skills" count={data.skills.length} open={!!openSections.skills} onToggle={() => toggle("skills")}>
+        {data.skills.map((s, i) => (
+          <ItemCard
+            key={s.id}
+            title={s.category}
+            {...rowProps("skills", s, i, data.skills)}
+            onDelete={() => askDelete(`the "${s.category || "untitled"}" skill row`, () => listRemove("skills", s.id))}
+          >
+            <Field label="Category"><Text value={s.category} onChange={(e) => listSet("skills", s.id, { category: e.target.value })} placeholder="Frontend" /></Field>
+            <Field label="Skills" hint="Comma separated. Shown in the right column."><Area rows={2} value={s.items} onChange={(e) => listSet("skills", s.id, { items: e.target.value })} placeholder="React.js, Next.js, Tailwind CSS" /></Field>
+          </ItemCard>
+        ))}
+        <Btn variant="outline" onClick={() => listAdd("skills", { category: "", items: "" })} className="w-full"><Plus size={14} /> Add skill category</Btn>
+      </Accordion>
+
+      {/* AI-Augmented Development */}
+      <Accordion title="AI-Augmented Development" count={data.aiDevelopment.length} open={!!openSections.ai} onToggle={() => toggle("ai")}>
+        {data.aiDevelopment.map((a, i) => (
+          <ItemCard
+            key={a.id}
+            title={a.heading}
+            {...rowProps("aiDevelopment", a, i, data.aiDevelopment)}
+            onDelete={() => askDelete(`"${a.heading || "this item"}"`, () => listRemove("aiDevelopment", a.id))}
+          >
+            <Field label="Heading"><Text value={a.heading} onChange={(e) => listSet("aiDevelopment", a.id, { heading: e.target.value })} placeholder="AI-Driven Code Review and Security Scanning" /></Field>
+            <Field label="Paragraph"><Area rows={4} value={a.paragraph} onChange={(e) => listSet("aiDevelopment", a.id, { paragraph: e.target.value })} placeholder="Built automated pull request review pipelines..." /></Field>
+          </ItemCard>
+        ))}
+        <Btn variant="outline" onClick={() => listAdd("aiDevelopment", { heading: "", paragraph: "" })} className="w-full"><Plus size={14} /> Add item</Btn>
+      </Accordion>
+
+      {/* Experience */}
+      <Accordion title="Professional experience" count={data.experience.length} open={!!openSections.experience} onToggle={() => toggle("experience")}>
+        {data.experience.map((e, i) => (
+          <ItemCard
+            key={e.id}
+            title={[e.company, e.role].filter(Boolean).join(" - ")}
+            {...rowProps("experience", e, i, data.experience)}
+            onDelete={() => askDelete(`"${e.company || "this role"}"`, () => listRemove("experience", e.id))}
+          >
+            <Field label="Company"><Text value={e.company} onChange={(ev) => listSet("experience", e.id, { company: ev.target.value })} placeholder="Technosoft Solutions" /></Field>
+            <Field label="Role"><Text value={e.role} onChange={(ev) => listSet("experience", e.id, { role: ev.target.value })} placeholder="Full Stack Developer" /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Start date"><Text value={e.startDate} onChange={(ev) => listSet("experience", e.id, { startDate: ev.target.value })} placeholder="Feb 2023" /></Field>
+              <Field label="End date"><Text value={e.endDate} onChange={(ev) => listSet("experience", e.id, { endDate: ev.target.value })} placeholder="Present" /></Field>
+            </div>
+            <Field label="Description" hint="One bullet per line.">
+              <Area rows={7} value={arrToLines(e.bullets)} onChange={(ev) => listSet("experience", e.id, { bullets: linesToArr(ev.target.value) })} placeholder={"Design, develop and deploy production grade platforms...\nImplement RESTful and GraphQL API integrations..."} />
+            </Field>
+          </ItemCard>
+        ))}
+        <Btn variant="outline" onClick={() => listAdd("experience", { company: "", role: "", startDate: "", endDate: "", bullets: [] })} className="w-full"><Plus size={14} /> Add experience</Btn>
+      </Accordion>
+
+      {/* Education */}
+      <Accordion title="Education" count={data.education.length} open={!!openSections.education} onToggle={() => toggle("education")}>
+        {data.education.map((ed, i) => (
+          <ItemCard
+            key={ed.id}
+            title={ed.degree}
+            {...rowProps("education", ed, i, data.education)}
+            onDelete={() => askDelete(`"${ed.degree || "this entry"}"`, () => listRemove("education", ed.id))}
+          >
+            <Field label="Degree or title"><Text value={ed.degree} onChange={(e) => listSet("education", ed.id, { degree: e.target.value })} placeholder="Bachelor of Science in Computer Science (BSCS)" /></Field>
+            <Field label="Institute"><Text value={ed.institute} onChange={(e) => listSet("education", ed.id, { institute: e.target.value })} placeholder="University of Engineering and Technology Lahore (UET)" /></Field>
+            <Field label="Duration"><Text value={ed.duration} onChange={(e) => listSet("education", ed.id, { duration: e.target.value })} placeholder="2017 - 2021" /></Field>
+          </ItemCard>
+        ))}
+        <Btn variant="outline" onClick={() => listAdd("education", { degree: "", institute: "", duration: "" })} className="w-full"><Plus size={14} /> Add education</Btn>
+      </Accordion>
+
+      {/* Projects */}
+      <Accordion title="Key projects" count={data.projects.length} open={!!openSections.projects} onToggle={() => toggle("projects")}>
+        {data.projects.map((p, i) => (
+          <ItemCard
+            key={p.id}
+            title={p.name}
+            {...rowProps("projects", p, i, data.projects)}
+            onDelete={() => askDelete(`"${p.name || "this project"}"`, () => listRemove("projects", p.id))}
+          >
+            <Field label="Project name"><Text value={p.name} onChange={(e) => listSet("projects", p.id, { name: e.target.value })} placeholder="Mejo (mymejo.com)" /></Field>
+            <Field label="Role"><Text value={p.role} onChange={(e) => listSet("projects", p.id, { role: e.target.value })} placeholder="Full Stack Developer" /></Field>
+            <Field label="Short description" hint="Appears on the same line as the project name.">
+              <Text value={p.description} onChange={(e) => listSet("projects", p.id, { description: e.target.value })} placeholder="Digital health companion for patients and families" />
+            </Field>
+            <Field label="Bullet points" hint="One bullet per line.">
+              <Area rows={6} value={arrToLines(p.bullets)} onChange={(e) => listSet("projects", p.id, { bullets: linesToArr(e.target.value) })} placeholder={"Built the Visual Narrative feature...\nImplemented React-based video rendering..."} />
+            </Field>
+            <Field label="Stack" hint="Optional. Printed as a final Stack bullet.">
+              <Text value={p.stack} onChange={(e) => listSet("projects", p.id, { stack: e.target.value })} placeholder="React.js, Node.js, PostgreSQL, ffmpeg, AWS" />
+            </Field>
+          </ItemCard>
+        ))}
+        <Btn variant="outline" onClick={() => listAdd("projects", { name: "", role: "", description: "", bullets: [], stack: "" })} className="w-full"><Plus size={14} /> Add project</Btn>
+      </Accordion>
+
+      {/* Layout */}
+      <Accordion title="Page layout" open={!!openSections.layout} onToggle={() => toggle("layout")}>
+        <Field label="Header alignment">
+          <div className="flex gap-2">
+            {["left", "center"].map((v) => (
+              <button
+                key={v}
+                onClick={() => setSetting("headerAlign", v)}
+                className="flex-1 rounded-md border px-3 py-1.5 text-sm capitalize"
+                style={{
+                  borderColor: data.settings.headerAlign === v ? C.accent : "#D6D3D1",
+                  background: data.settings.headerAlign === v ? C.accentSoft : "#fff",
+                  color: data.settings.headerAlign === v ? C.accent : "#57534E",
+                }}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <Field label={`Text size (${Math.round(data.settings.fontScale * 100)}%)`} hint="Nudge this down to pull a CV back onto fewer pages.">
+          <input
+            type="range" min="0.85" max="1.15" step="0.01"
+            value={data.settings.fontScale}
+            onChange={(e) => setSetting("fontScale", parseFloat(e.target.value))}
+            className="w-full accent-teal-800"
+          />
+        </Field>
+      </Accordion>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  JSON panel                                                         */
+/* ------------------------------------------------------------------ */
+
+function JsonPanel({ fileRef, handleFile, jsonText, setJsonText, applyImport, setImportReport, onGuide, onSample, onExport, report }) {
+  const [drag, setDrag] = useState(false);
+
+  const pasteImport = () => {
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch (e) {
+      setImportReport({ ok: false, warnings: [], errors: [`That is not valid JSON. ${e.message}`] });
+      return;
+    }
+    applyImport(parsed);
+  };
+
+  return (
+    <div className="p-4">
+      <div
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); handleFile(e.dataTransfer.files?.[0]); }}
+        className="rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors"
+        style={{ borderColor: drag ? C.accent : "#D6D3D1", background: drag ? C.accentSoft : "#FAFAF9" }}
+      >
+        <Upload size={22} className="mx-auto mb-2" style={{ color: C.accent }} />
+        <p className="text-sm font-medium text-stone-800">Drop a CV JSON file here</p>
+        <p className="text-xs text-stone-500 mt-1 mb-3">The file is checked against the schema before anything is replaced.</p>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => { handleFile(e.target.files?.[0]); e.target.value = ""; }}
+        />
+        <Btn variant="primary" onClick={() => fileRef.current?.click()}>Choose file</Btn>
+      </div>
+
+      {report && (
+        <div
+          className="mt-4 rounded-lg border px-3 py-2.5 text-xs"
+          style={{
+            borderColor: report.ok ? "#A7C4C4" : "#FCA5A5",
+            background: report.ok ? C.accentSoft : "#FEF2F2",
+          }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold mb-1" style={{ color: report.ok ? C.accent : C.danger }}>
+            {report.ok ? <Check size={13} /> : <AlertTriangle size={13} />}
+            {report.ok ? "Imported successfully" : "Import blocked"}
+          </div>
+          {report.errors.length > 0 && (
+            <ul className="list-disc pl-4 space-y-0.5 text-red-800">
+              {report.errors.map((e, i) => <li key={i}>{e}</li>)}
+            </ul>
+          )}
+          {report.warnings.length > 0 && (
+            <ul className="list-disc pl-4 space-y-0.5 text-amber-800 mt-1">
+              {report.warnings.map((w, i) => <li key={i}>{w}</li>)}
+            </ul>
+          )}
+          {report.ok && report.warnings.length === 0 && (
+            <p className="text-stone-600">All sections were populated. Switch to Manual to keep editing.</p>
+          )}
+        </div>
+      )}
+
+      <div className="mt-5">
+        <h4 className="text-xs font-semibold tracking-wide text-stone-600 mb-2">Or paste JSON</h4>
+        <Area rows={7} value={jsonText} onChange={(e) => setJsonText(e.target.value)} placeholder='{ "personal": { "name": "..." } }' />
+        <Btn variant="outline" onClick={pasteImport} disabled={!jsonText.trim()} className="mt-2 w-full">
+          <Upload size={14} /> Import pasted JSON
+        </Btn>
+      </div>
+
+      <div className="mt-6 pt-4 border-t border-stone-200 space-y-2">
+        <Btn variant="outline" onClick={onGuide} className="w-full justify-start"><Info size={14} /> View JSON format guide</Btn>
+        <Btn variant="outline" onClick={onSample} className="w-full justify-start"><Download size={14} /> Download sample JSON</Btn>
+        <Btn variant="outline" onClick={onExport} className="w-full justify-start"><FileJson size={14} /> Export current CV as JSON</Btn>
+      </div>
+    </div>
+  );
+}
