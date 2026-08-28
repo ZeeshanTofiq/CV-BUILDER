@@ -332,6 +332,31 @@ arrays.
 **Reordering.** Up and down buttons rather than drag and drop. They work on touch, they
 work with a keyboard, and they do not need a drag library.
 
+**Fit and responsiveness.** `zoom` is `null` by default, meaning "track the container": a
+`ResizeObserver` on the preview stage measures the space actually available and the sheet is
+scaled to it, so the preview refits on a window resize or a phone rotation. Zooming in or out
+pins an explicit number and Fit hands control back, which is why the Fit button renders solid
+while it is in charge and outlined once you have taken over. Fit is capped at 100%, because
+fit means fit inside, not magnify an A4 sheet past its real size on a wide monitor.
+
+Fit used to be the constant `0.82`, which is only "fit" on a desktop. On a phone it left a
+650px sheet inside a 390px column. That alone would have been a scroll bar, but the flex
+children had no `min-width`, and a flex item defaults to `min-width: auto` and refuses to
+shrink below its content. So the overflow pushed the whole shell sideways instead, carrying
+the header and the Edit/Preview bar off screen with it. `min-w-0` on the preview and the form
+panel is what keeps overflow inside the scroll container where it belongs.
+
+Verified across 320, 375, 414, 640, 768, 1024 and 1440 CSS pixels: the sheet fits its column
+exactly at every one, with symmetric gutters, no horizontal scroll anywhere, and no header
+overflow.
+
+**A trap in `Btn`.** `hidden` and `inline-flex` are both display utilities, and CSS resolves
+them by stylesheet order, not by the order they appear in the class attribute. Tailwind emits
+`.inline-flex` after `.hidden`, so the `inline-flex` baked into the button base silently beat
+every `hidden md:inline-flex` a caller passed, and those buttons never hid at any width. `Btn`
+now stands its base display down when the caller's className contains `hidden`. Worth
+remembering before adding a responsive display class to any shared component here.
+
 **Header alignment.** The reference PDF's text extraction does not preserve alignment, so
 Page layout offers left and center. Left is the default. Flip it if the original is
 centered.

@@ -696,7 +696,14 @@ function CVDocument({ data }) {
 /* ------------------------------------------------------------------ */
 
 const Btn = ({ variant = "ghost", size = "md", className = "", loading = false, disabled, children, ...rest }) => {
-  const base = "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed";
+  /* `hidden` and `inline-flex` are both display utilities, and CSS resolves
+     them by stylesheet order, not by the order they appear in the attribute.
+     Tailwind emits .inline-flex after .hidden, so a baked in inline-flex would
+     silently beat any `hidden md:inline-flex` a caller passes and the button
+     would never hide. Stand the base display down when the caller is managing
+     it. */
+  const managesDisplay = /(^|\s)hidden(\s|$)/.test(className);
+  const base = `${managesDisplay ? "" : "inline-flex"} items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed`;
   const sizes = { sm: "text-xs px-2 py-1", md: "text-sm px-3 py-1.5", icon: "p-1.5" };
   const styles = {
     primary: "text-white",
@@ -926,7 +933,11 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
 
   const [tab, setTab] = useState("manual");
   const [openSections, setOpenSections] = useState({ personal: true });
-  const [zoom, setZoom] = useState(0.82);
+  /* null means "track the container": the preview stays fitted to whatever
+     width it has, across a resize or a phone rotation. Zooming in or out pins
+     an explicit number, and Fit hands control back. */
+  const [zoom, setZoom] = useState(null);
+  const [fitZoom, setFitZoom] = useState(0.82);
   const [mobileView, setMobileView] = useState("edit");
   const [toast, setToast] = useState(null);
   const [confirm, setConfirm] = useState(null);
@@ -949,6 +960,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   const fileRef = useRef(null);
   const pageRef = useRef(null);
   const contentRef = useRef(null);
+  const stageRef = useRef(null);
 
   /* ---------- load workspace from the database ---------- */
   /* The one rule here: never seed a fresh workspace because the load failed.
@@ -1040,6 +1052,32 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
     const ok = await persist(list, activeId, folders);
     flash(ok ? "Saved" : "Could not reach the database. Nothing was saved.", ok ? "ok" : "warn");
   }), [run, activeId, templates, folders, data, persist, flash]);
+
+  /* ---------- fit the sheet to the space it actually has ---------- */
+  /* Fit used to be the constant 0.82, which is only "fit" on a wide desktop. On
+     a phone it left an A4 sheet 650px wide inside a 390px column, and since the
+     flex children had no min-width the overflow pushed the whole shell sideways,
+     taking the header and the Edit/Preview bar off screen with it. */
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const A4_PX = 210 * (96 / 25.4); // 210mm at CSS 96dpi
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const avail = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      // The preview is display:none on the mobile Edit tab, where every
+      // measurement is 0. Keep the last good value rather than fitting to zero.
+      // Capped at 1: Fit means fit inside, never blow an A4 sheet up past its
+      // real size just because the window is wide.
+      if (avail > 0) setFitZoom(Math.max(0.25, Math.min(1, +(avail / A4_PX).toFixed(3))));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ready, mobileView]);
+
+  const z = zoom ?? fitZoom;
 
   /* ---------- page count measurement ---------- */
   useEffect(() => {
@@ -1319,11 +1357,11 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   /* ================================================================ */
 
   return (
-    <div className="app-shell h-screen flex flex-col" style={{ background: C.workspace, color: C.ink }}>
+    <div className="app-shell h-screen flex flex-col overflow-hidden" style={{ background: C.workspace, color: C.ink }}>
       <DocStyles />
 
       {/* ---------------- Header ---------------- */}
-      <header className="no-print flex items-center gap-2 px-3 sm:px-4 h-14 bg-white border-b border-stone-200 shrink-0">
+      <header className="no-print flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 h-14 bg-white border-b border-stone-200 shrink-0 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <div className="h-7 w-7 rounded-md flex items-center justify-center" style={{ background: C.accent }}>
             <FileText size={15} className="text-white" />
@@ -1335,7 +1373,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
 
         <button
           onClick={() => setShowTemplates(true)}
-          className="flex items-center gap-2 min-w-0 rounded-md border border-stone-300 px-2.5 py-1.5 text-sm hover:bg-stone-50 max-w-[46vw] sm:max-w-xs"
+          className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 rounded-md border border-stone-300 px-2 sm:px-2.5 py-1.5 text-sm hover:bg-stone-50 sm:max-w-xs"
         >
           <Layers size={14} className="text-stone-500 shrink-0" />
           {activeFolder && (
@@ -1346,23 +1384,33 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
           <ChevronDown size={14} className="text-stone-400 shrink-0" />
         </button>
 
-        <Btn size="icon" variant="outline" onClick={renameActive} aria-label="Rename this template" title="Rename this template">
+        <Btn size="icon" variant="outline" className="shrink-0" onClick={renameActive} aria-label="Rename this template" title="Rename this template">
           <Pencil size={14} />
         </Btn>
 
-        <div className="flex-1" />
+        <div className="hidden sm:block flex-1" />
 
-        <Btn variant="outline" onClick={saveCurrent} loading={busy === "save"} className="hidden sm:inline-flex">
-          <Save size={14} /> {busy === "save" ? "Saving" : "Save"}
+        {/* Save is a primary action, so it stays on every screen. Below sm it
+            drops its label rather than dropping out of the header. */}
+        <Btn
+          variant="outline"
+          onClick={saveCurrent}
+          loading={busy === "save"}
+          className="shrink-0"
+          aria-label="Save"
+          title="Save"
+        >
+          <Save size={14} />
+          <span className="hidden sm:inline">{busy === "save" ? "Saving" : "Save"}</span>
         </Btn>
-        <Btn variant="outline" onClick={exportCurrent} className="hidden md:inline-flex">
+        <Btn variant="outline" onClick={exportCurrent} className="hidden lg:inline-flex shrink-0">
           <FileJson size={14} /> Export JSON
         </Btn>
-        <Btn variant="primary" onClick={printPDF}>
-          <Download size={14} /> <span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span>
+        <Btn variant="primary" onClick={printPDF} className="shrink-0" aria-label="Download PDF">
+          <Download size={14} /> <span className="hidden md:inline">Download PDF</span><span className="hidden sm:inline md:hidden">PDF</span>
         </Btn>
 
-        <div className="h-6 w-px bg-stone-200 mx-1 hidden sm:block" />
+        <div className="h-6 w-px bg-stone-200 mx-1 hidden lg:block" />
 
         <Btn
           size="icon"
@@ -1377,6 +1425,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
             onYes: onSignOut,
           })}
           aria-label="Sign out"
+          className="shrink-0"
           title={authEmail ? `Signed in as ${authEmail} - sign out` : "Sign out"}
         >
           <LogOut size={14} />
@@ -1384,11 +1433,11 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       </header>
 
       {/* ---------------- Body ---------------- */}
-      <div className="app-body flex-1 flex overflow-hidden">
+      <div className="app-body flex-1 flex overflow-hidden min-h-0">
 
         {/* ---------- Left panel ---------- */}
         <aside
-          className={`no-print w-full lg:w-[420px] xl:w-[460px] shrink-0 bg-white border-r border-stone-200 flex-col ${mobileView === "edit" ? "flex" : "hidden"} lg:flex`}
+          className={`no-print w-full lg:w-[420px] xl:w-[460px] shrink-0 min-w-0 bg-white border-r border-stone-200 flex-col ${mobileView === "edit" ? "flex" : "hidden"} lg:flex`}
         >
           <div className="flex border-b border-stone-200 shrink-0">
             {[["manual", "Manual", PanelLeft], ["json", "Upload JSON", FileJson]].map(([k, label, Icon]) => (
@@ -1439,24 +1488,32 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
         </aside>
 
         {/* ---------- Preview ---------- */}
-        <main className={`preview-scroll flex-1 overflow-auto ${mobileView === "preview" ? "block" : "hidden"} lg:block`}>
-          <div className="no-print sticky top-0 z-10 flex items-center gap-2 px-4 py-2 bg-white/85 backdrop-blur border-b border-stone-200">
-            <span className="text-xs text-stone-500 tabular-nums">
-              {pageCount} {pageCount === 1 ? "page" : "pages"} at A4
+        <main className={`preview-scroll flex-1 min-w-0 overflow-auto ${mobileView === "preview" ? "block" : "hidden"} lg:block`}>
+          <div className="no-print sticky top-0 z-10 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 bg-white/85 backdrop-blur border-b border-stone-200">
+            <span className="text-xs text-stone-500 tabular-nums truncate">
+              {pageCount} {pageCount === 1 ? "page" : "pages"}<span className="hidden sm:inline"> at A4</span>
             </span>
-            <div className="flex-1" />
-            <Btn size="icon" variant="outline" onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.08).toFixed(2)))} aria-label="Zoom out"><Minus size={13} /></Btn>
-            <span className="text-xs text-stone-600 tabular-nums w-11 text-center">{Math.round(zoom * 100)}%</span>
-            <Btn size="icon" variant="outline" onClick={() => setZoom((z) => Math.min(1.5, +(z + 0.08).toFixed(2)))} aria-label="Zoom in"><Plus size={13} /></Btn>
-            <Btn size="sm" variant="outline" onClick={() => setZoom(0.82)}>Fit</Btn>
-            <Btn size="sm" variant="primary" onClick={printPDF} className="hidden sm:inline-flex"><Printer size={13} /> PDF</Btn>
+            <div className="flex-1 min-w-0" />
+            <Btn size="icon" variant="outline" className="shrink-0" onClick={() => setZoom(Math.max(0.25, +(z - 0.08).toFixed(2)))} aria-label="Zoom out"><Minus size={13} /></Btn>
+            <span className="text-xs text-stone-600 tabular-nums w-10 sm:w-11 text-center shrink-0">{Math.round(z * 100)}%</span>
+            <Btn size="icon" variant="outline" className="shrink-0" onClick={() => setZoom(Math.min(1.5, +(z + 0.08).toFixed(2)))} aria-label="Zoom in"><Plus size={13} /></Btn>
+            <Btn
+              size="sm"
+              variant={zoom === null ? "solid" : "outline"}
+              className="shrink-0"
+              onClick={() => setZoom(null)}
+              title="Fit the sheet to the window and keep it fitted"
+            >
+              Fit
+            </Btn>
+            <Btn size="sm" variant="primary" onClick={printPDF} className="hidden sm:inline-flex shrink-0"><Printer size={13} /> PDF</Btn>
           </div>
 
-          <div className="p-4 sm:p-8 flex justify-center">
-            <div className="print-fit" style={{ width: `calc(210mm * ${zoom})`, height: sheetH ? sheetH * zoom : "auto" }}>
+          <div ref={stageRef} className="p-3 sm:p-6 lg:p-8 flex justify-center">
+            <div className="print-fit" style={{ width: `calc(210mm * ${z})`, height: sheetH ? sheetH * z : "auto" }}>
             <div
               className="cv-scale"
-              style={{ transform: `scale(${zoom})`, transformOrigin: "top left", width: "210mm" }}
+              style={{ transform: `scale(${z})`, transformOrigin: "top left", width: "210mm" }}
             >
               <div className="cv-page" ref={pageRef}>
                 <table className="print-frame">
@@ -1486,7 +1543,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
             </div>
           </div>
 
-          <div className="no-print pb-10 px-8 flex justify-center">
+          <div className="no-print pb-10 px-4 sm:px-8 flex justify-center">
             <p className="text-[11px] text-stone-500 max-w-md text-center leading-relaxed">
               Download PDF opens your browser print dialog. Choose "Save as PDF" and keep margins on
               Default. The page sets its own margins and suppresses the browser's date, title, URL and
