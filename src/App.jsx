@@ -1,122 +1,57 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import React, { useCallback, useEffect, useState } from "react";
+import CVBuilder from "./CVBuilder.jsx";
+import LoginPage from "./LoginPage.jsx";
+import { getSession, signOut } from "./api.js";
 
-function App() {
-  const [count, setCount] = useState(0)
+const C = { workspace: "#E7E5E0" };
 
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+/* The gate. Middleware already keeps an unauthenticated browser off `/`, and
+   /api/workspace refuses to answer without a session, so this layer is about
+   showing the right screen rather than about security. It also covers the case
+   middleware cannot: a session that expires while the tab is open. */
+export default function App() {
+  const [auth, setAuth] = useState("checking"); // checking | out | in
+  const [email, setEmail] = useState("");
 
-      <div className="ticks"></div>
+  useEffect(() => {
+    let cancelled = false;
+    getSession()
+      .then((s) => {
+        if (cancelled) return;
+        setEmail(s?.email || "");
+        setAuth(s?.authenticated ? "in" : "out");
+      })
+      .catch(() => { if (!cancelled) setAuth("out"); });
+    return () => { cancelled = true; };
+  }, []);
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+  const signedIn = useCallback((who) => {
+    setEmail(who);
+    setAuth("in");
+    // Middleware bounces a signed in browser off /login, and this is also how
+    // the address bar stops saying /login after a successful sign in.
+    if (window.location.pathname !== "/") window.history.replaceState(null, "", "/");
+  }, []);
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+  /* Used both by the Logout button and by a 401 arriving mid session. The
+     server call is best effort: if it fails the cookie may survive, but the
+     local state is already signed out and the next request will 401 anyway. */
+  const signedOut = useCallback(async () => {
+    try { await signOut(); } catch { /* clearing local state matters more */ }
+    setEmail("");
+    setAuth("out");
+    if (window.location.pathname !== "/login") window.history.replaceState(null, "", "/login");
+  }, []);
+
+  if (auth === "checking") {
+    return (
+      <div className="h-screen flex items-center justify-center" style={{ background: C.workspace }}>
+        <div className="text-sm text-stone-500">Checking your session...</div>
+      </div>
+    );
+  }
+
+  if (auth === "out") return <LoginPage onSignedIn={signedIn} />;
+
+  return <CVBuilder authEmail={email} onSignOut={signedOut} />;
 }
-
-export default App

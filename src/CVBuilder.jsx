@@ -2,15 +2,15 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import {
   Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Download, Upload,
   Save, Copy, Pencil, X, AlertTriangle, Info, Printer, FileJson, FileText,
-  RotateCcw, Check, Layers, PanelLeft, Eye, Minus, Folder, FolderPlus,
+  RotateCcw, Check, Layers, PanelLeft, Eye, Minus, Folder, FolderPlus, LogOut, LoaderCircle,
 } from "lucide-react";
+import { loadWorkspace, saveWorkspace } from "./api.js";
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
 /* ------------------------------------------------------------------ */
 
 const SCHEMA_VERSION = 1;
-const STORAGE_KEY = "cvbuilder:v1:workspace";
 
 const C = {
   workspace: "#E7E5E0",
@@ -388,32 +388,6 @@ function normalizeCV(raw) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Storage (persists templates; degrades to memory silently)          */
-/* ------------------------------------------------------------------ */
-
-const memoryStore = new Map();
-const storage = {
-  async get(key) {
-    try {
-      const r = await window.storage.get(key);
-      return r && r.value ? JSON.parse(r.value) : null;
-    } catch {
-      return memoryStore.has(key) ? memoryStore.get(key) : null;
-    }
-  },
-  async set(key, value) {
-    try {
-      const r = await window.storage.set(key, JSON.stringify(value));
-      if (!r) throw new Error("no result");
-      return true;
-    } catch {
-      memoryStore.set(key, value);
-      return false;
-    }
-  },
-};
-
-/* ------------------------------------------------------------------ */
 /*  Download helpers                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -509,6 +483,15 @@ const DocStyles = () => (
       padding: 0 .25em;
     }
 
+    /* The print frame. On screen it is an inert full width wrapper and .cv-page
+       padding provides the margins. In print it is what makes per page margins
+       possible at all: see the @page rule below. */
+    .print-frame { width: 100%; border-collapse: collapse; }
+    .print-frame > thead > tr > td,
+    .print-frame > tbody > tr > td,
+    .print-frame > tfoot > tr > td { padding: 0; border: 0; vertical-align: top; }
+    .print-gutter { height: 0; }
+
     .page-guide {
       position: absolute; left: 0; right: 0; height: 0;
       border-top: 1px dashed rgba(15,76,76,.45);
@@ -520,7 +503,19 @@ const DocStyles = () => (
       color: rgba(15,76,76,.7); letter-spacing: .04em; text-transform: uppercase;
     }
 
-    @page { size: A4; margin: 13mm 15mm; }
+    /* Zero, deliberately. Chrome draws the print dialog's header and footer (the
+       date, the page title, the URL, the page number) inside the @page margin
+       box, and there is no CSS switch to turn them off. Leaving no margin box
+       leaves nowhere to draw them, so they disappear without the reader having
+       to remember a checkbox.
+
+       The page margins then have to come from the content instead. Horizontal
+       padding on .cv-page repeats on every page fragment for free. Vertical
+       padding does not: it applies once at the start and once at the end of the
+       whole flow, so page two would begin flush against the paper edge. The
+       thead and tfoot of .print-frame are what fix that, because a table header
+       and footer group repeat on every page a table spans. */
+    @page { size: A4; margin: 0; }
 
     @media print {
       html, body { background: #fff !important; }
@@ -534,9 +529,12 @@ const DocStyles = () => (
         transform: none !important; width: auto !important; height: auto !important; margin: 0 !important;
       }
       .cv-page {
-        width: auto !important; min-height: 0 !important; padding: 0 !important;
+        width: auto !important; min-height: 0 !important; padding: 0 15mm !important;
         margin: 0 !important; box-shadow: none !important; border: 0 !important;
       }
+      /* Repeated by the browser at the top and bottom of every printed page,
+         standing in for the @page margin that is now zero. */
+      .print-gutter { height: 13mm; }
       .page-guide { display: none !important; }
       .cv-root { font-size: calc(10.5pt * var(--fs, 1)); }
       /* Background graphics are off by default in the print dialog, so shade
@@ -697,7 +695,7 @@ function CVDocument({ data }) {
 /*  Small UI primitives                                                */
 /* ------------------------------------------------------------------ */
 
-const Btn = ({ variant = "ghost", size = "md", className = "", ...rest }) => {
+const Btn = ({ variant = "ghost", size = "md", className = "", loading = false, disabled, children, ...rest }) => {
   const base = "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed";
   const sizes = { sm: "text-xs px-2 py-1", md: "text-sm px-3 py-1.5", icon: "p-1.5" };
   const styles = {
@@ -713,9 +711,20 @@ const Btn = ({ variant = "ghost", size = "md", className = "", ...rest }) => {
   return (
     <button
       {...rest}
-      style={{ ...inline, ...(rest.style || {}) }}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      // A loading button is disabled, but disabled:opacity-40 would wash the
+      // spinner out until it reads as broken rather than working. Inline style
+      // beats the class, so put the opacity back and say "wait", not "no".
+      style={{ ...inline, ...(loading ? { opacity: 1, cursor: "wait" } : null), ...(rest.style || {}) }}
       className={`${base} ${sizes[size]} ${styles[variant] || styles.ghost} ${className}`}
-    />
+    >
+      {loading && <LoaderCircle size={size === "sm" ? 12 : 14} className="animate-spin shrink-0" />}
+      {/* display:contents keeps the flex gap and the label exactly where they
+          were, while the button's own icon steps aside for the spinner. The
+          button never changes width mid-save. */}
+      <span className={loading ? "contents [&>svg]:hidden" : "contents"}>{children}</span>
+    </button>
   );
 };
 
@@ -905,7 +914,7 @@ function groupTemplates(templates, folders) {
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function CVBuilder() {
+export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
   const [templates, setTemplates] = useState([]);
   const [folders, setFolders] = useState([]);
@@ -913,6 +922,7 @@ export default function CVBuilder() {
   const [dirty, setDirty] = useState(false);
   const [ready, setReady] = useState(false);
   const [persistent, setPersistent] = useState(true);
+  const [loadError, setLoadError] = useState(null);
 
   const [tab, setTab] = useState("manual");
   const [openSections, setOpenSections] = useState({ personal: true });
@@ -925,6 +935,10 @@ export default function CVBuilder() {
   // Folder groups start collapsed and stay however you leave them for the
   // session. Not persisted: which folders you had open is not worth a write.
   const [openFolders, setOpenFolders] = useState({});
+  /* Which single write is in flight, as a key the buttons compare against.
+     One at a time is the truth here: every one of them ends in the same full
+     workspace PUT, so there is nothing to run in parallel. */
+  const [busy, setBusy] = useState(null);
   const [naming, setNaming] = useState(null);
   const [nameDraft, setNameDraft] = useState("");
   const [importReport, setImportReport] = useState(null);
@@ -936,33 +950,61 @@ export default function CVBuilder() {
   const pageRef = useRef(null);
   const contentRef = useRef(null);
 
-  /* ---------- load workspace ---------- */
+  /* ---------- load workspace from the database ---------- */
+  /* The one rule here: never seed a fresh workspace because the load failed.
+     Doing so would show an empty builder and then, on the first save, write
+     that emptiness over real data. Only an actual empty result from the server
+     seeds; anything else stops and offers a retry. */
+  const [loadNonce, setLoadNonce] = useState(0);
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const saved = await storage.get(STORAGE_KEY);
+      setLoadError(null);
+      let saved;
+      try {
+        saved = await loadWorkspace();
+      } catch (e) {
+        if (cancelled) return;
+        if (e.unauthorized) { onSignOut(); return; }
+        setLoadError(e.message);
+        return;
+      }
       if (cancelled) return;
-      if (saved && Array.isArray(saved.templates) && saved.templates.length) {
-        // Workspaces saved before folders existed have neither key, so fill
-        // both in rather than special casing them everywhere downstream.
+
+      if (Array.isArray(saved.templates) && saved.templates.length) {
         const list = saved.templates.map((t) => ({ ...t, folderId: t.folderId ?? null }));
         setTemplates(list);
         setFolders(Array.isArray(saved.folders) ? saved.folders : []);
         const active = list.find((t) => t.id === saved.activeId) || list[0];
         setActiveId(active.id);
         setData(normalizeCV(active.data));
+        setPersistent(true);
       } else {
+        // Genuinely a new database. Seed it and write the seed straight back so
+        // a first time visitor has something saved rather than something dirty.
         const first = { id: uid(), name: "Full Stack Developer - Main CV", folderId: null, updatedAt: Date.now(), data: normalizeCV(DEFAULT_DATA) };
         setTemplates([first]);
         setFolders([]);
         setActiveId(first.id);
         setData(first.data);
-        const ok = await storage.set(STORAGE_KEY, { activeId: first.id, templates: [first], folders: [] });
-        if (!ok && !cancelled) setPersistent(false);
+        try {
+          await saveWorkspace({ activeId: first.id, templates: [first], folders: [] });
+        } catch (e) {
+          if (cancelled) return;
+          if (e.unauthorized) { onSignOut(); return; }
+          setPersistent(false);
+        }
       }
       setReady(true);
     })();
     return () => { cancelled = true; };
+  }, [loadNonce, onSignOut]);
+
+  /* Marks a key busy for the life of one async action. finally, so a thrown
+     request leaves the button clickable again rather than spinning forever. */
+  const run = useCallback(async (key, fn) => {
+    setBusy(key);
+    try { return await fn(); } finally { setBusy(null); }
   }, []);
 
   const flash = useCallback((msg, tone = "ok") => {
@@ -973,21 +1015,31 @@ export default function CVBuilder() {
   /* ---------- persistence ---------- */
   // Callers pass the whole workspace explicitly rather than leaning on the
   // closure, so a stale templates or folders array can never overwrite a fresh
-  // one when two updates land in the same tick.
+  // one when two updates land in the same tick. The server reconciles what it
+  // is given against the tables, so this one call covers create, update and
+  // delete in a single transaction.
   const persist = useCallback(async (list, active, folderList) => {
-    const ok = await storage.set(STORAGE_KEY, { activeId: active, templates: list, folders: folderList });
-    setPersistent(ok);
-    return ok;
-  }, []);
+    try {
+      await saveWorkspace({ activeId: active, templates: list, folders: folderList });
+      setPersistent(true);
+      return true;
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return false; }
+      setPersistent(false);
+      return false;
+    }
+  }, [onSignOut]);
 
-  const saveCurrent = useCallback(async () => {
+  // Wrapped here rather than at the call site because Cmd/Ctrl+S reaches it too
+  // and should light the same button up.
+  const saveCurrent = useCallback(() => run("save", async () => {
     if (!activeId) return;
     const list = templates.map((t) => (t.id === activeId ? { ...t, data, updatedAt: Date.now() } : t));
     setTemplates(list);
     setDirty(false);
     const ok = await persist(list, activeId, folders);
-    flash(ok ? "Saved" : "Saved for this session only", ok ? "ok" : "warn");
-  }, [activeId, templates, folders, data, persist, flash]);
+    flash(ok ? "Saved" : "Could not reach the database. Nothing was saved.", ok ? "ok" : "warn");
+  }), [run, activeId, templates, folders, data, persist, flash]);
 
   /* ---------- page count measurement ---------- */
   useEffect(() => {
@@ -1140,7 +1192,7 @@ export default function CVBuilder() {
   /* ---------- naming (templates and folders share one prompt) ---------- */
   const askName = (cfg, current = "") => { setNameDraft(current); setNaming(cfg); };
 
-  const submitName = async () => {
+  const submitName = () => run("name", async () => {
     const name = nameDraft.trim();
     if (!naming || !name) { setNaming(null); return; }
     if (naming.kind === "template") {
@@ -1160,7 +1212,7 @@ export default function CVBuilder() {
       flash("Folder renamed");
     }
     setNaming(null);
-  };
+  });
 
   const grouped = useMemo(() => groupTemplates(templates, folders), [templates, folders]);
 
@@ -1230,6 +1282,32 @@ export default function CVBuilder() {
     return guides;
   }, [pageCount]);
 
+  /* A failed load is a dead end on purpose: no editor, so there is nothing to
+     accidentally save over the workspace that is still sitting in the
+     database. */
+  if (loadError) {
+    return (
+      <div className="h-screen flex items-center justify-center px-4" style={{ background: C.workspace }}>
+        <div className="max-w-sm text-center">
+          <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-800 mb-3">
+            <AlertTriangle size={18} />
+          </div>
+          <h1 className="text-sm font-semibold text-stone-900 mb-1">Could not load your workspace</h1>
+          <p className="text-xs text-stone-500 mb-4">{loadError}</p>
+          <p className="text-[11px] text-stone-400 mb-5">
+            Nothing has been changed. Your saved CVs are still in the database.
+          </p>
+          <div className="flex justify-center gap-2">
+            <Btn variant="primary" onClick={() => setLoadNonce((n) => n + 1)}>
+              <RotateCcw size={14} /> Try again
+            </Btn>
+            <Btn variant="outline" onClick={onSignOut}><LogOut size={14} /> Sign out</Btn>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!ready) {
     return (
       <div className="h-screen flex items-center justify-center" style={{ background: C.workspace }}>
@@ -1274,14 +1352,34 @@ export default function CVBuilder() {
 
         <div className="flex-1" />
 
-        <Btn variant="outline" onClick={saveCurrent} className="hidden sm:inline-flex">
-          <Save size={14} /> Save
+        <Btn variant="outline" onClick={saveCurrent} loading={busy === "save"} className="hidden sm:inline-flex">
+          <Save size={14} /> {busy === "save" ? "Saving" : "Save"}
         </Btn>
         <Btn variant="outline" onClick={exportCurrent} className="hidden md:inline-flex">
           <FileJson size={14} /> Export JSON
         </Btn>
         <Btn variant="primary" onClick={printPDF}>
           <Download size={14} /> <span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span>
+        </Btn>
+
+        <div className="h-6 w-px bg-stone-200 mx-1 hidden sm:block" />
+
+        <Btn
+          size="icon"
+          variant="outline"
+          onClick={() => setConfirm({
+            title: "Sign out?",
+            body: dirty
+              ? "This template has unsaved changes and they will be lost. Save first if you want to keep them."
+              : "You will need your email and password to get back in.",
+            confirmLabel: "Sign out",
+            danger: dirty,
+            onYes: onSignOut,
+          })}
+          aria-label="Sign out"
+          title={authEmail ? `Signed in as ${authEmail} - sign out` : "Sign out"}
+        >
+          <LogOut size={14} />
         </Btn>
       </header>
 
@@ -1361,9 +1459,19 @@ export default function CVBuilder() {
               style={{ transform: `scale(${zoom})`, transformOrigin: "top left", width: "210mm" }}
             >
               <div className="cv-page" ref={pageRef}>
-                <div ref={contentRef}>
-                  <CVDocument data={data} />
-                </div>
+                <table className="print-frame">
+                  <thead><tr><td><div className="print-gutter" /></td></tr></thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <div ref={contentRef}>
+                          <CVDocument data={data} />
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                  <tfoot><tr><td><div className="print-gutter" /></td></tr></tfoot>
+                </table>
                 {pageGuides.map((i) => (
                   <div
                     key={i}
@@ -1380,8 +1488,9 @@ export default function CVBuilder() {
 
           <div className="no-print pb-10 px-8 flex justify-center">
             <p className="text-[11px] text-stone-500 max-w-md text-center leading-relaxed">
-              Download PDF opens your browser print dialog. Choose "Save as PDF", keep margins on Default,
-              and turn off headers and footers for a clean result. The text stays selectable.
+              Download PDF opens your browser print dialog. Choose "Save as PDF" and keep margins on
+              Default. The page sets its own margins and suppresses the browser's date, title, URL and
+              page number, so there is nothing else to switch off. The text stays selectable.
             </p>
           </div>
         </main>
@@ -1492,16 +1601,24 @@ export default function CVBuilder() {
                           </button>
                           <select
                             value={t.folderId || ""}
-                            onChange={(e) => moveTemplate(t.id, e.target.value)}
+                            onChange={(e) => run(`move:${t.id}`, () => moveTemplate(t.id, e.target.value))}
+                            disabled={busy === `move:${t.id}`}
                             aria-label={`Move ${t.name} to a folder`}
                             title="Move to folder"
-                            className="shrink-0 max-w-[9rem] rounded-md border border-stone-300 bg-white px-1.5 py-1 text-xs text-stone-600 cursor-pointer focus:outline-none focus:border-stone-500"
+                            className="shrink-0 max-w-[9rem] rounded-md border border-stone-300 bg-white px-1.5 py-1 text-xs text-stone-600 cursor-pointer focus:outline-none focus:border-stone-500 disabled:opacity-50 disabled:cursor-wait"
                           >
                             <option value="">No folder</option>
                             {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                           </select>
                           <Btn size="icon" onClick={() => askName({ kind: "template", id: t.id, title: "Rename template", label: "Template name" }, t.name)} aria-label="Rename"><Pencil size={13} /></Btn>
-                          <Btn size="icon" onClick={() => duplicateTemplate(t.id)} aria-label="Duplicate"><Copy size={13} /></Btn>
+                          <Btn
+                            size="icon"
+                            loading={busy === `dup:${t.id}`}
+                            onClick={() => run(`dup:${t.id}`, () => duplicateTemplate(t.id))}
+                            aria-label="Duplicate"
+                          >
+                            <Copy size={13} />
+                          </Btn>
                           <Btn size="icon" onClick={() => deleteTemplate(t.id)} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={13} /></Btn>
                         </div>
                       ))
@@ -1514,20 +1631,33 @@ export default function CVBuilder() {
         </div>
 
         <div className="flex flex-wrap gap-2 pt-3 border-t border-stone-200">
-          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, data)}>
+          <Btn
+            variant="outline"
+            loading={busy === "new:current"}
+            onClick={() => run("new:current", () => createTemplate(`CV ${templates.length + 1}`, data))}
+          >
             <Copy size={14} /> New from current
           </Btn>
-          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, EMPTY_DATA)}>
+          <Btn
+            variant="outline"
+            loading={busy === "new:blank"}
+            onClick={() => run("new:blank", () => createTemplate(`CV ${templates.length + 1}`, EMPTY_DATA))}
+          >
             <Plus size={14} /> New blank
           </Btn>
-          <Btn variant="outline" onClick={() => createTemplate(`CV ${templates.length + 1}`, DEFAULT_DATA)}>
+          <Btn
+            variant="outline"
+            loading={busy === "new:example"}
+            onClick={() => run("new:example", () => createTemplate(`CV ${templates.length + 1}`, DEFAULT_DATA))}
+          >
             <RotateCcw size={14} /> New from example
           </Btn>
         </div>
 
         {!persistent && (
           <p className="mt-4 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2">
-            Templates are being kept in memory for this session only. Export your CV as JSON before closing the tab.
+            The last save did not reach the database, so recent changes exist only in this tab. Press Save to
+            retry, and export your CV as JSON before closing if it keeps failing.
           </p>
         )}
       </Modal>
@@ -1544,9 +1674,11 @@ export default function CVBuilder() {
           />
         </Field>
         <div className="flex justify-end gap-2">
-          <Btn variant="outline" onClick={() => setNaming(null)}>Cancel</Btn>
-          <Btn variant="primary" onClick={submitName} disabled={!nameDraft.trim()}>
-            {naming?.kind === "folder-new" ? "Create folder" : "Save name"}
+          <Btn variant="outline" onClick={() => setNaming(null)} disabled={busy === "name"}>Cancel</Btn>
+          <Btn variant="primary" onClick={submitName} loading={busy === "name"} disabled={!nameDraft.trim()}>
+            {busy === "name"
+              ? (naming?.kind === "folder-new" ? "Creating" : "Saving")
+              : (naming?.kind === "folder-new" ? "Create folder" : "Save name")}
           </Btn>
         </div>
       </Modal>
@@ -1555,10 +1687,16 @@ export default function CVBuilder() {
       <Modal open={!!confirm} title={confirm?.title || ""} onClose={() => setConfirm(null)}>
         <p className="text-sm text-stone-600 mb-5">{confirm?.body}</p>
         <div className="flex justify-end gap-2">
-          <Btn variant="outline" onClick={() => setConfirm(null)}>Cancel</Btn>
+          <Btn variant="outline" onClick={() => setConfirm(null)} disabled={busy === "confirm"}>Cancel</Btn>
           <Btn
             variant={confirm?.danger ? "danger" : "primary"}
-            onClick={() => { confirm?.onYes?.(); setConfirm(null); }}
+            loading={busy === "confirm"}
+            // Awaited, so the dialog holds with a spinner until the write lands
+            // rather than closing over an operation that might still fail.
+            onClick={async () => {
+              await run("confirm", async () => { await confirm?.onYes?.(); });
+              setConfirm(null);
+            }}
           >
             {confirm?.confirmLabel || "Confirm"}
           </Btn>

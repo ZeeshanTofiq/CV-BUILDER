@@ -10,70 +10,189 @@ Right panel: a live A4 sheet with dashed guides showing exactly where the PDF wi
 
 | File | What it is |
 |---|---|
-| `CVBuilder.jsx` | The whole application. One file, no local state libraries. |
+| `App.jsx` | The auth gate. Picks between the login screen and the builder. |
+| `LoginPage.jsx` | Email and password form. |
+| `api.js` | Every call the browser makes to the backend. |
+| `CVBuilder.jsx` | The builder itself. One file, no local state libraries. |
 | `cv-sample.json` | The reference CV in the app's JSON schema. Also the schema example. |
 | `README.md` | This file. |
 
+Outside `src/`:
+
+| File | What it is |
+|---|---|
+| `api/login.js`, `api/logout.js`, `api/session.js` | Sign in, sign out, "am I signed in". |
+| `api/workspace.js` | Read and write the whole workspace. Requires a session. |
+| `api/_lib/session.js` | Signs and verifies the session cookie. Web Crypto only. |
+| `api/_lib/db.js` | Turso schema, load, and the save reconcile. |
+| `middleware.js` | Bounces unauthenticated browsers off `/` before the app loads. |
+| `vercel.json` | Framework preset, output directory, and the `/login` rewrite. |
+| `.env.example` | Every environment variable, documented. |
+
+## Environment variables
+
+All five are required. There are no defaults and no fallbacks: a missing one produces a
+clear 500 rather than a silently insecure app. See `.env.example` for the annotated copy.
+
+| Variable | What it is |
+|---|---|
+| `AUTH_EMAIL` | The one account allowed in. |
+| `AUTH_PASSWORD` | Its password. Compared on the server, never sent to the browser. |
+| `AUTH_SECRET` | Signs the session cookie. `openssl rand -base64 32`. |
+| `TURSO_DATABASE_URL` | `turso db show <name> --url` |
+| `TURSO_AUTH_TOKEN` | `turso db tokens create <name>` |
+
+Nothing is baked into the bundle. None of these are `VITE_` prefixed, which is the point:
+Vite only exposes `VITE_*` to client code, so none of them can reach the browser even by
+accident.
+
+Rotating `AUTH_SECRET` invalidates every existing session at once, which is how you sign
+out a lost laptop.
+
 ## Running it locally
 
-The app has no build-time dependencies beyond React, Tailwind and `lucide-react`.
-
 ```bash
-npm create vite@latest cv-builder -- --template react
-cd cv-builder
-npm install lucide-react
-npm install -D tailwindcss @tailwindcss/vite
+npm install
+cp .env.example .env.local     # then fill in real values
+npm run dev                    # vercel dev, on http://localhost:3000
 ```
 
-Wire Tailwind into `vite.config.js`:
+**`npm run dev` is `vercel dev`, not plain Vite, and this matters.** Serverless functions
+only exist under `vercel dev`. On a bare Vite server `/api/login` is not a route at all, so
+signing in returns a 404 that looks like an application bug rather than a missing backend.
+Making the habitual command the correct one is cheaper than remembering which port has an
+API.
 
-```js
-import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
+`npm run dev:ui` still runs Vite alone on 5173 for pure UI work. `vite.config.js` proxies
+its `/api` to port 3000, so it works when `vercel dev` is also running and fails with a
+connection error, rather than a misleading 404, when it is not.
 
-export default defineConfig({ plugins: [react(), tailwindcss()] });
+Note the port: `vercel dev` serves on **3000**, Vite on 5173.
+
+For a local database, point `TURSO_DATABASE_URL` at a file instead of a Turso URL:
+
+```
+TURSO_DATABASE_URL=file:local.db
 ```
 
-Put `@import "tailwindcss";` at the top of `src/index.css`, drop `CVBuilder.jsx` into
-`src/`, and render it:
+`@libsql/client` speaks both, so the same code path runs against a local SQLite file and
+against Turso, and the tables are created on first use either way.
 
-```jsx
-// src/main.jsx
-import React from "react";
-import ReactDOM from "react-dom/client";
-import CVBuilder from "./CVBuilder.jsx";
-import "./index.css";
+## Deploying to Vercel
 
-ReactDOM.createRoot(document.getElementById("root")).render(<CVBuilder />);
+1. Push the repository to GitHub and import it at vercel.com. The framework preset is
+   detected as Vite; `vercel.json` pins the output directory and the `/login` rewrite.
+2. Add all five environment variables under **Settings -> Environment Variables** for
+   Production and Preview.
+3. Deploy. `api/*.js` become serverless functions and `middleware.js` becomes edge
+   middleware automatically; no extra configuration.
+
+The schema is created on first use with `CREATE TABLE IF NOT EXISTS`, so there is no
+migration step and no setup script to remember.
+
+### Why the rewrite is one route and not a catch-all
+
+The obvious SPA rewrite is `/((?!api/).*)` to `/index.html`, and it is wrong here. In
+production Vercel checks the filesystem before applying rewrites, so `dist/assets/*` wins and
+the catch-all only ever sees real routes. Under `vercel dev` there is no build output to
+check, so the catch-all matches everything the Vite dev server needs to serve: `/src/main.jsx`
+and `/@vite/client` come back as `text/html`, the module fails to parse, and the app never
+boots.
+
+This app has exactly two routes, so `/login` is the only one that needs a rewrite; `/` serves
+`index.html` on its own. Naming it explicitly cannot collide with an asset in either
+environment. Add another line here if the app ever grows a third route.
+
+## Persistence
+
+Everything lives in Turso. There is no `localStorage`, no `sessionStorage` and no
+in-memory fallback: if the database cannot be reached the app says so rather than
+pretending to have saved.
+
+Three tables, created on first use:
+
+```sql
+folders    (id, name, position, created_at)
+templates  (id, name, folder_id, position, updated_at, data)
+workspace  (id = 1, active_id)
 ```
 
-Then `npm run dev`.
+A folder and a template are real rows, so they can be counted, inspected and deleted from
+the Turso shell. Only `templates.data` is JSON, because the CV document is a free form tree
+the database has no reason to understand. `position` carries array order, which is document
+order in the app.
 
-### One change for local use
+There is exactly one workspace, because there is one set of `AUTH_` credentials. Adding a
+second user means a user column on all three tables and a `WHERE` on every query.
 
-Template persistence goes through a small `storage` object near the top of the file.
-In the hosted artifact environment it uses `window.storage`; running locally it silently
-falls back to in-memory storage, so templates disappear on refresh. Swap the two methods
-for `localStorage` to make them stick:
+### Saving is a reconcile, not a diff
 
-```js
-const storage = {
-  async get(key) {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  },
-  async set(key, value) {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  },
-};
-```
+The client already computes the whole next state for every mutation, so `persist` sends the
+workspace it wants to exist and `saveWorkspace` makes the tables match: rows that vanished
+are deleted, rows that arrived are inserted, the rest are updated, and array indices are
+written to `position`. It all goes in one `batch(..., "write")`, which libsql runs as a
+transaction, so a failure halfway leaves the previous state intact rather than a half
+applied one.
+
+This is why create, update and delete all work through one endpoint without drifting. A
+dropped request costs one stale save that the next save corrects, rather than a database
+that has permanently diverged from the UI.
+
+### Loading never destroys anything
+
+The load path has one rule: **never seed a fresh workspace because the load failed.** Seeding
+on error would show an empty builder, and the first save would then write that emptiness over
+real data. Only a genuine empty result from the server seeds the example CV. A network error,
+a 500, a Turso outage: all of them stop at a retry screen with no editor behind it, so there
+is nothing to accidentally save over what is still sitting in the database.
+
+## Authentication
+
+One account, from `AUTH_EMAIL` and `AUTH_PASSWORD`, compared on the server in
+`api/login.js`. Both comparisons are constant time and both always run: `&&` would short
+circuit on a wrong email and make a wrong password measurably faster, which leaks which
+half was right.
+
+The session is a cookie holding `<payload>.<hmac>`, where the payload is an email and an
+expiry and the HMAC is keyed on `AUTH_SECRET`. The payload is readable by anyone holding the
+cookie, which is fine, it carries nothing secret. What it cannot be is forged. The cookie is
+`HttpOnly`, `SameSite=Lax`, `Path=/` and `Max-Age=604800`, seven days. `Secure` is set from
+the request scheme rather than `NODE_ENV`, so it is on for any https deployment and off on
+`vercel dev`, where a Secure cookie over plain http would simply be dropped.
+
+Nothing authentication related is in `localStorage`. `HttpOnly` means JavaScript cannot read
+the cookie at all, which is the property that makes an XSS bug unable to steal the session.
+
+`api/_lib/session.js` is written against Web Crypto with no Node built-ins, so the same code
+verifies a session in the Node runtime the API routes use and in the Edge runtime middleware
+uses. One implementation, one thing to get right.
+
+### Three layers, each sufficient alone
+
+| Layer | Stops |
+|---|---|
+| `middleware.js` | An unauthenticated browser ever receiving the app shell for `/`. |
+| `requireSession` in `api/workspace.js` | Any CV data being read or written without a session. |
+| The gate in `App.jsx` | A session that expires while the tab is already open. |
+
+The middle one is the load bearing layer. The shell is only markup; every byte of CV data
+enters and leaves through `/api/workspace`, and that route answers nobody without a valid
+cookie. Middleware is a courtesy so the login screen appears without a flash of the app, and
+the client gate handles the case neither of the others can see.
+
+A 401 arriving mid session anywhere in the app calls `onSignOut`, so an expired cookie lands
+you on the login screen rather than on a builder whose saves silently fail.
+
+### Signing out
+
+The Logout button in the header clears the cookie server side. If the current template has
+unsaved changes it says so and asks first, because signing out with unsaved work is a real
+way to lose it.
 
 ## How the PDF is produced
 
 Download PDF calls the browser print pipeline against a dedicated `@media print`
-stylesheet, with `@page { size: A4; margin: 13mm 15mm; }`.
+stylesheet, with `@page { size: A4; margin: 0; }`.
 
 This is deliberate. It gives you:
 
@@ -83,8 +202,31 @@ This is deliberate. It gives you:
   is sliced across a page boundary
 - `break-after: avoid` on section headings, so a heading never strands at the foot of a page
 
-In the print dialog, pick "Save as PDF", leave margins on Default, and switch off headers
-and footers. Everything else is already handled by the stylesheet.
+In the print dialog, pick "Save as PDF" and leave margins on Default. Nothing else needs
+touching: the stylesheet handles the rest, headers and footers included.
+
+### Why `@page` margin is zero
+
+Chrome draws the print dialog's header and footer, the date and page title along the top and
+the URL and page number along the bottom, inside the `@page` margin box. There is no CSS
+switch to disable them. Leaving no margin box leaves nowhere to draw them, so they vanish
+without the reader having to find a checkbox.
+
+The page margins then have to come from the content. Horizontal is easy: padding on
+`.cv-page` repeats on every page fragment for free. Vertical is not, because padding applies
+once at the start and once at the end of the whole flow, so page two would begin flush against
+the paper edge. Verified, not assumed: a three page render with `@page { margin: 0 }` and
+plain padding put page two's first line hard against the top of the sheet.
+
+The fix is `.print-frame`, a table wrapping the document whose `thead` and `tfoot` hold a
+13mm `.print-gutter`. A table header and footer group repeat on every page a table spans,
+which is exactly the per page vertical margin `@page` can no longer provide. On screen the
+gutters collapse to zero height and `.cv-page` padding does the work as before.
+
+The wrapper is a table because that is the one construct browsers reliably repeat across page
+breaks. It does not disturb the pagination it wraps: `break-inside: avoid` on entries and
+`break-after: avoid` on headings still hold inside the cell, confirmed by rendering all three
+pages through headless Chrome.
 
 If a CV lands slightly over a page boundary, open Page layout in the left panel and nudge
 Text size down a few percent, or pull Section spacing back. Switching Technical skills layout
@@ -230,6 +372,23 @@ loses its dots: the reset is upstream, not in this file.
 
 **Keyboard.** `Cmd/Ctrl + S` saves the current template. `Cmd/Ctrl + P` opens the PDF
 dialog.
+
+**In-flight feedback.** Every write is a round trip to Turso, so the button that started it
+spins until it lands. A single `busy` key in state names the one operation in flight, and
+buttons compare against it: `save`, `name`, `new:blank`, `dup:<id>`, `move:<id>`, `confirm`.
+One at a time is the truth rather than a simplification, because all of them end in the same
+full workspace PUT and there is nothing to run in parallel.
+
+`Btn` takes a `loading` prop and handles the rest. The spinner takes the place of the
+button's own icon, using a `display: contents` wrapper so the flex gap and the label do not
+move: a button never changes width mid-save. It also disables itself, sets `aria-busy`, and
+forces opacity back to 1, since the inherited `disabled:opacity-40` would fade the spinner
+until it read as broken rather than working. `run()` clears the key in a `finally`, so a
+failed request leaves the button clickable rather than spinning forever.
+
+The confirm dialog awaits its own `onYes` before closing, so deleting a template or a folder
+holds the dialog with a spinner until the write actually lands instead of closing over an
+operation that might still fail.
 
 **Markdown.** Handled by `mdNodes` and the `Md` / `MdParagraphs` components near the top of
 `CVBuilder.jsx`, in about sixty lines and with no parser dependency. `mdPlain` strips the
