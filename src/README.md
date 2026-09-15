@@ -13,6 +13,7 @@ Right panel: a live A4 sheet with dashed guides showing exactly where the PDF wi
 | `App.jsx` | The auth gate. Picks between the login screen and the builder. |
 | `LoginPage.jsx` | Email and password form. |
 | `api.js` | Every call the browser makes to the backend. |
+| `queries.js` | react-query wiring: the index, and one CV document at a time. |
 | `CVBuilder.jsx` | The builder itself. One file, no local state libraries. |
 | `cv-sample.json` | The reference CV in the app's JSON schema. Also the schema example. |
 | `README.md` | This file. |
@@ -22,9 +23,10 @@ Outside `src/`:
 | File | What it is |
 |---|---|
 | `api/login.js`, `api/logout.js`, `api/session.js` | Sign in, sign out, "am I signed in". |
-| `api/workspace.js` | Read and write the whole workspace. Requires a session. |
+| `api/workspace.js` | The index: folders, CV names, which one is open. No documents. |
+| `api/template.js` | One CV document at a time, by id. Create, read, save, delete. |
 | `api/_lib/session.js` | Signs and verifies the session cookie. Web Crypto only. |
-| `api/_lib/db.js` | Turso schema, load, and the save reconcile. |
+| `api/_lib/db.js` | Turso schema, the index and document reads, and the writes. |
 | `middleware.js` | Bounces unauthenticated browsers off `/` before the app loads. |
 | `vercel.json` | Framework preset, output directory, and the `/login` rewrite. |
 | `.env.example` | Every environment variable, documented. |
@@ -125,18 +127,38 @@ order in the app.
 There is exactly one workspace, because there is one set of `AUTH_` credentials. Adding a
 second user means a user column on all three tables and a `WHERE` on every query.
 
-### Saving is a reconcile, not a diff
+### Nothing loads a CV you are not looking at
 
-The client already computes the whole next state for every mutation, so `persist` sends the
-workspace it wants to exist and `saveWorkspace` makes the tables match: rows that vanished
-are deleted, rows that arrived are inserted, the rest are updated, and array indices are
-written to `position`. It all goes in one `batch(..., "write")`, which libsql runs as a
-transaction, so a failure halfway leaves the previous state intact rather than a half
-applied one.
+The index and the documents are separate requests, and that is the single most important
+thing about this layer.
 
-This is why create, update and delete all work through one endpoint without drifting. A
-dropped request costs one stale save that the next save corrects, rather than a database
-that has permanently diverged from the UI.
+`loadIndex` selects every column of `templates` **except `data`**: folder names, CV names,
+when each was last saved. That is what the app fetches on load and what the browser draws
+its folder grid from, so opening the app costs one small row per CV however many there are
+and however long they get. `loadTemplate(id)` is the only thing that reads `data`, and it
+reads exactly one row.
+
+A CV document therefore crosses the network when, and only when, someone opens that CV.
+`src/queries.js` caches each one under `["template", id]`, so going back to a CV you have
+already looked at costs nothing, and the first load carries the open CV's document with the
+index (`?withActive=1`) rather than spending a second round trip on the one document it is
+certain to need.
+
+### Two kinds of write, on purpose
+
+`saveStructure` handles folders, CV names, filing, order and which CV is open — everything
+except the documents. Both of its arrays are optional, so opening a CV sends `{ activeId }`
+and nothing else. It reconciles what it is given: folders that vanished are deleted, the
+rest are inserted or updated, and array indices are written to `position`, all in one
+`batch(..., "write")` that libsql runs as a transaction.
+
+It updates template rows but never inserts or deletes one, because it carries no `data`: a
+row it created would be a CV with no document, and a row it deleted would take a document
+the client never held with it. Creating, saving and deleting a CV are `api/template.js`,
+by id.
+
+Duplicating is worth a note: the copy is made with `INSERT ... SELECT` inside the database,
+so duplicating a CV you have never opened downloads nothing and uploads nothing.
 
 ### Loading never destroys anything
 
@@ -145,6 +167,10 @@ on error would show an empty builder, and the first save would then write that e
 real data. Only a genuine empty result from the server seeds the example CV. A network error,
 a 500, a Turso outage: all of them stop at a retry screen with no editor behind it, so there
 is nothing to accidentally save over what is still sitting in the database.
+
+The same rule covers the documents. If the index loads but the open CV's document cannot be
+fetched, the app stops at the same retry screen rather than opening an editor over a CV it
+could not read.
 
 ## Authentication
 

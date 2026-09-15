@@ -4,14 +4,15 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vercel dev",
-    "dev:ui": "vite",
+    "dev": "vite",
+    "dev:vercel": "vercel dev",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
     "@libsql/client": "^0.17.4",
+    "@tanstack/react-query": "^5.102.8",
     "lucide-react": "^1.34.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"

@@ -3,8 +3,9 @@ import {
   Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Download, Upload,
   Save, Copy, Pencil, X, AlertTriangle, Info, Printer, FileJson, FileText,
   RotateCcw, Check, Layers, PanelLeft, Eye, Minus, Folder, FolderPlus, LogOut, LoaderCircle,
+  ArrowLeft, FolderOpen, MoreVertical,
 } from "lucide-react";
-import { loadWorkspace, saveWorkspace } from "./api.js";
+import { useWorkspace, useWorkspaceActions } from "./queries.js";
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
@@ -785,7 +786,7 @@ function ItemCard({ title, index, total, onUp, onDown, onDelete, children }) {
   );
 }
 
-function Modal({ open, title, onClose, children, wide }) {
+function Modal({ open, title, onClose, children, wide, full }) {
   useEffect(() => {
     if (!open) return;
     const h = (e) => e.key === "Escape" && onClose();
@@ -794,16 +795,24 @@ function Modal({ open, title, onClose, children, wide }) {
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(28,25,23,.45)" }} onMouseDown={onClose}>
+    <div
+      className={`no-print fixed inset-0 z-50 flex ${full ? "" : "items-center justify-center p-4"}`}
+      style={{ background: "rgba(28,25,23,.45)" }}
+      onMouseDown={onClose}
+    >
       <div
         onMouseDown={(e) => e.stopPropagation()}
-        className={`bg-white rounded-xl shadow-2xl w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh] flex flex-col`}
+        className={`bg-white flex flex-col ${
+          full
+            ? "w-full h-full"
+            : `rounded-xl shadow-2xl w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh]`
+        }`}
       >
         <div className="flex items-center gap-3 px-5 py-3.5 border-b border-stone-200">
           <h3 className="text-sm font-semibold text-stone-900 flex-1">{title}</h3>
           <Btn size="icon" onClick={onClose} aria-label="Close"><X size={16} /></Btn>
         </div>
-        <div className="overflow-y-auto px-5 py-4">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">{children}</div>
       </div>
     </div>
   );
@@ -918,18 +927,521 @@ function groupTemplates(templates, folders) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Folder browser                                                     */
+/* ------------------------------------------------------------------ */
+
+/* A touch screen has no hover and no double click, so it gets the convention
+   that actually works there: one tap opens, and a tile's actions sit behind a
+   button. A mouse gets the desktop convention it already expects from every
+   file manager: one click selects and reveals the actions, double click opens. */
+function useCoarsePointer() {
+  const [coarse, setCoarse] = useState(
+    () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(pointer: coarse)");
+    const onChange = (e) => setCoarse(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return coarse;
+}
+
+const Skeleton = ({ className = "" }) => (
+  <div className={`animate-pulse motion-reduce:animate-none rounded bg-stone-200 ${className}`} />
+);
+
+/* Open, outside click, Escape and which way to open: shared by the tile menus
+   and by the + in the header, so all of them behave identically.
+
+   Everything hangs off the one wrapper ref. The trigger is simply the first
+   button inside it, which keeps this working with <Btn> as the trigger without
+   anyone having to forward a ref. */
+function useMenu({ flipAt = 260 } = {}) {
+  const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
+  const wrapRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const onDown = (e) => { if (!wrapRef.current?.contains(e.target)) setOpen(false); };
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      // Captured and stopped, so the Escape that closes this menu does not also
+      // close the modal it may be sitting in.
+      e.stopPropagation();
+      setOpen(false);
+      wrapRef.current?.querySelector("button")?.focus();
+    };
+
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    menuRef.current?.querySelector('[role^="menuitem"]')?.focus();
+
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    /* A menu near the bottom of the window would open off the end of it, so
+       measure once on the way open and flip. */
+    const box = wrapRef.current?.getBoundingClientRect();
+    if (box) setUp(window.innerHeight - box.bottom < flipAt);
+    setOpen((o) => !o);
+  };
+
+  return { open, close: () => setOpen(false), up, wrapRef, menuRef, toggle };
+}
+
+/* Items are plain objects: { label, icon, onClick } plus any of `hint`,
+   `danger`, `disabled`, `checked`, or `{ heading }` / `{ divider: true }` to
+   break the list up. An item with `checked` announces as a radio, because a
+   list of folders to move into is a choice rather than a row of commands. */
+function MenuItems({ items, close }) {
+  return items.map((item, i) => (item.divider ? (
+    <div key={`divider-${i}`} className="my-1 h-px bg-stone-200" role="separator" />
+  ) : item.heading ? (
+    <p key={`heading-${i}`} className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-stone-400">
+      {item.heading}
+    </p>
+  ) : (
+    <button
+      key={item.label}
+      type="button"
+      role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+      aria-checked={item.checked}
+      disabled={item.disabled}
+      onClick={() => { close(); item.onClick(); }}
+      className={`flex w-full items-center gap-2 px-3 py-1.5 text-xs disabled:cursor-default disabled:opacity-45 ${
+        item.danger ? "text-red-700 hover:bg-red-50" : "text-stone-700 hover:bg-stone-100"
+      } focus:outline-none focus-visible:bg-stone-100`}
+    >
+      <span className="shrink-0 text-stone-400">{item.icon}</span>
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate">{item.label}</span>
+        {item.hint && <span className="block truncate text-[10px] text-stone-400">{item.hint}</span>}
+      </span>
+      {item.checked && <Check size={12} className="shrink-0 text-stone-400" />}
+    </button>
+  )));
+}
+
+const MENU_PANEL = "z-30 min-w-[10rem] max-h-56 overflow-y-auto rounded-lg border border-stone-200 bg-white py-1 text-left shadow-lg";
+
+/* Every folder and every CV carries one of these, so there is a single place to
+   look for "what can I do with this", on a mouse and on a touch screen alike.
+   Opening is the double click or the tap; this is everything else. */
+function TileMenu({ label, items }) {
+  const { open, close, up, wrapRef, menuRef, toggle } = useMenu();
+
+  return (
+    <div ref={wrapRef} className="absolute right-1 top-1 z-20">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Options for ${label}`}
+        className="rounded-md p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300"
+      >
+        <MoreVertical size={14} />
+      </button>
+
+      {open && (
+        <div ref={menuRef} role="menu" aria-label={label} className={`absolute right-0 ${up ? "bottom-8" : "top-8"} ${MENU_PANEL}`}>
+          <MenuItems items={items} close={close} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Starting a new CV                                                  */
+/* ------------------------------------------------------------------ */
+
+/* The + in the header, for a mouse. */
+function NewCVMenu({ items, busy }) {
+  const { open, close, up, wrapRef, menuRef, toggle } = useMenu({ flipAt: 200 });
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0 hidden sm:block">
+      <Btn
+        variant="outline"
+        size="icon"
+        onClick={toggle}
+        loading={busy}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="New CV"
+        title="New CV"
+      >
+        <Plus size={14} />
+      </Btn>
+
+      {open && (
+        <div ref={menuRef} role="menu" aria-label="New CV" className={`absolute left-0 ${up ? "bottom-10" : "top-10"} w-56 ${MENU_PANEL}`}>
+          <MenuItems items={items} close={close} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* The same three choices on a phone, as a sheet up from the bottom: the shape
+   every file app on a small screen uses, because it puts the targets under the
+   thumb instead of up in a corner. */
+function NewCVSheet({ items, onClose }) {
+  // Mounted at translateY(100%), then moved on the next frame: that is what
+  // makes it slide rather than appear. Unmounted when closed, so it always
+  // starts from the bottom again.
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => setShown(true));
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
+
+  const still = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+  return (
+    <div className="no-print fixed inset-0 z-50 sm:hidden" role="dialog" aria-modal="true" aria-label="New CV">
+      <div
+        className="absolute inset-0"
+        style={{
+          background: "rgba(28,25,23,.45)",
+          opacity: shown ? 1 : 0,
+          transition: still ? "none" : "opacity .2s ease-out",
+        }}
+        onClick={onClose}
+      />
+      <div
+        className="absolute inset-x-0 bottom-0 rounded-t-2xl bg-white shadow-2xl pb-[env(safe-area-inset-bottom)]"
+        style={{
+          transform: shown ? "translateY(0)" : "translateY(100%)",
+          transition: still ? "none" : "transform .2s ease-out",
+        }}
+      >
+        <div className="flex justify-center pt-2.5 pb-1">
+          <div className="h-1 w-9 rounded-full bg-stone-300" />
+        </div>
+        <p className="px-5 pb-1 text-xs font-semibold text-stone-500">New CV</p>
+
+        <div className="pb-3">
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => { onClose(); item.onClick(); }}
+              className="flex w-full items-center gap-3.5 px-5 py-3.5 text-left active:bg-stone-100"
+            >
+              <span
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                style={{ background: C.accentSoft, color: C.accent }}
+              >
+                {item.icon}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm text-stone-900">{item.label}</span>
+                <span className="block truncate text-[11px] text-stone-500">{item.hint}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* The face is a real button, so Enter opens a tile and the focus ring lands
+   where it should. Nothing here is selectable: a single click on a mouse does
+   nothing at all, because opening is the double click and every other action
+   lives in the tile's own menu. */
+function Tile({ coarse, label, onOpen, onPrefetch, menu, children }) {
+  return (
+    <div className="relative rounded-xl border border-stone-200 bg-white text-center transition-colors hover:border-stone-300">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => { if (coarse) onOpen(); }}
+        onDoubleClick={() => { if (!coarse) onOpen(); }}
+        onMouseEnter={onPrefetch}
+        onFocus={onPrefetch}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onOpen(); } }}
+        className="w-full rounded-xl px-2 pt-4 pb-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-300"
+      >
+        {children}
+      </button>
+      {menu}
+    </div>
+  );
+}
+
+/* Two levels, deliberately: folders, then the CVs inside one. No nesting, so
+   there is never a path to get lost in.
+
+   Nothing here reads a CV document. The tiles are drawn from the index — name,
+   folder, when it was last saved — and a document is fetched only when a tile
+   is opened, which is what onOpen does and what the skeleton on that tile is
+   waiting for. */
+function TemplateBrowser({
+  folders, templates, activeId, opening, busy,
+  onOpen, onPrefetch, onNewFolder, onRenameFolder, onDeleteFolder,
+  onRenameTemplate, onDuplicate, onDelete, onMove, onCreate,
+}) {
+  const coarse = useCoarsePointer();
+  const [at, setAt] = useState(null);      // null = the folder grid, else a folder id or "loose"
+
+  const groups = useMemo(() => groupTemplates(templates, folders), [templates, folders]);
+  const keyOf = (g) => (g.folder ? g.folder.id : "loose");
+  /* Where you are is derived from what still exists, not tracked separately: a
+     folder deleted while you were standing inside it simply stops matching, and
+     the next render is the grid again. No effect, no correcting pass. */
+  const here = groups.find((g) => keyOf(g) === at) ?? null;
+
+  const go = (next) => setAt(next);
+  const openHint = coarse ? "Tap to open." : "Double click to open.";
+
+  /* A new CV lands wherever you are standing: in this folder, or unfiled when
+     you are looking at the grid. Shown at both levels, so an empty workspace
+     is never a dead end. */
+  const folderId = here?.folder?.id ?? null;
+  const createRow = (
+    <div className="mt-auto flex flex-wrap gap-2 border-t border-stone-200 pt-3">
+      <Btn variant="outline" loading={busy === "new:current"} onClick={() => onCreate("current", folderId)}>
+        <Copy size={14} /> New from current
+      </Btn>
+      <Btn variant="outline" loading={busy === "new:blank"} onClick={() => onCreate("blank", folderId)}>
+        <Plus size={14} /> New blank
+      </Btn>
+      <Btn variant="outline" loading={busy === "new:example"} onClick={() => onCreate("example", folderId)}>
+        <RotateCcw size={14} /> New from example
+      </Btn>
+    </div>
+  );
+
+  const tiles = groups.filter((g) => g.folder || g.items.length);
+
+  const body = !here ? (
+    /* ---------------- the folder grid ---------------- */
+    <>
+      <div className="flex items-center gap-2 mb-3">
+        <p className="flex-1 text-[11px] text-stone-500">
+          {openHint} Rename, move and delete live behind each tile's options button.
+          Folders are labels, not containers: deleting one never deletes the CVs in it.
+        </p>
+        <Btn variant="outline" size="sm" onClick={onNewFolder}>
+          <FolderPlus size={14} /> New folder
+        </Btn>
+      </div>
+
+      {tiles.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-stone-300 px-3 py-8 text-center text-xs text-stone-400">
+          No CVs yet. Create one below.
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {tiles.map((g) => {
+            const k = keyOf(g);
+            const name = g.folder ? g.folder.name : "Unfiled";
+            const holdsActive = g.items.some((t) => t.id === activeId);
+            return (
+              <Tile
+                key={k}
+                coarse={coarse}
+                label={`${name}, ${g.items.length} ${g.items.length === 1 ? "CV" : "CVs"}`}
+                onOpen={() => go(k)}
+                menu={
+                  <TileMenu
+                    label={name}
+                    items={[
+                      { label: "Open", icon: <FolderOpen size={12} />, onClick: () => go(k) },
+                      // The unfiled tile is not a real folder, so there is
+                      // nothing on it to rename or delete.
+                      ...(g.folder ? [
+                        { label: "Rename", icon: <Pencil size={12} />, onClick: () => onRenameFolder(g.folder) },
+                        { label: "Delete folder", icon: <Trash2 size={12} />, danger: true, onClick: () => onDeleteFolder(g.folder.id) },
+                      ] : []),
+                    ]}
+                  />
+                }
+              >
+                {g.folder
+                  ? <Folder size={30} className="mx-auto mb-2" style={{ color: C.accent }} />
+                  : <FolderOpen size={30} className="mx-auto mb-2 text-stone-300" />}
+                <div className="truncate text-xs font-semibold text-stone-800">{name}</div>
+                <div className="text-[11px] text-stone-400 tabular-nums">
+                  {g.items.length} {g.items.length === 1 ? "CV" : "CVs"}
+                </div>
+                {holdsActive && (
+                  <span
+                    className="mt-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{ background: C.accentSoft, color: C.accent }}
+                  >
+                    Open now
+                  </span>
+                )}
+              </Tile>
+            );
+          })}
+        </div>
+      )}
+
+    </>
+  ) : (
+    /* ---------------- inside one folder ---------------- */
+    <>
+      <div className="flex items-center gap-2 mb-3">
+        <Btn variant="outline" size="sm" onClick={() => go(null)}>
+          <ArrowLeft size={14} /> All folders
+        </Btn>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Folder size={13} className="shrink-0 text-stone-400" />
+          <span className="truncate text-xs font-semibold text-stone-700">
+            {here.folder ? here.folder.name : "Unfiled"}
+          </span>
+          <span className="shrink-0 text-[11px] text-stone-400 tabular-nums">({here.items.length})</span>
+        </div>
+      </div>
+
+      {here.items.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-stone-300 px-3 py-8 text-center text-xs text-stone-400">
+          This folder is empty. Create a CV here, or move one in from its tile.
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+          {here.items.map((t) => {
+            const isOpen = t.id === activeId;
+            const isOpening = opening === t.id;
+            return (
+              <Tile
+                key={t.id}
+                coarse={coarse}
+                label={`${t.name}. ${openHint}`}
+                onOpen={() => onOpen(t.id)}
+                onPrefetch={() => onPrefetch(t.id)}
+                menu={
+                  <TileMenu
+                    label={t.name}
+                    items={[
+                      { label: "Open", icon: <FileText size={12} />, onClick: () => onOpen(t.id) },
+                      { label: "Rename", icon: <Pencil size={12} />, onClick: () => onRenameTemplate(t) },
+                      {
+                        label: busy === `dup:${t.id}` ? "Duplicating..." : "Duplicate",
+                        icon: <Copy size={12} />,
+                        disabled: busy === `dup:${t.id}`,
+                        onClick: () => onDuplicate(t.id),
+                      },
+                      /* Moving used to be a dropdown inside a row of buttons.
+                         Inside a menu the folders are just more menu items,
+                         with the one it is already in marked and inert. */
+                      { heading: "Move to" },
+                      {
+                        label: "Unfiled",
+                        icon: <FolderOpen size={12} />,
+                        checked: !t.folderId,
+                        disabled: !t.folderId || busy === `move:${t.id}`,
+                        onClick: () => onMove(t.id, ""),
+                      },
+                      ...folders.map((f) => ({
+                        label: f.name,
+                        icon: <Folder size={12} />,
+                        checked: t.folderId === f.id,
+                        disabled: t.folderId === f.id || busy === `move:${t.id}`,
+                        onClick: () => onMove(t.id, f.id),
+                      })),
+                      { divider: true },
+                      { label: "Delete", icon: <Trash2 size={12} />, danger: true, onClick: () => onDelete(t.id) },
+                    ]}
+                  />
+                }
+              >
+                <div className="relative mx-auto mb-2 w-fit">
+                  <FileText
+                    size={26}
+                    className={isOpen ? "" : "text-stone-400"}
+                    style={isOpen ? { color: C.accent } : undefined}
+                  />
+                  {isOpening && (
+                    <LoaderCircle size={14} className="absolute -right-2.5 -top-1 animate-spin text-stone-500" />
+                  )}
+                </div>
+                <div className="truncate text-xs font-medium text-stone-900">{t.name}</div>
+
+                {/* The document is on its way. Until it lands there is nothing
+                    truthful to put here, so show the shape of it rather than a
+                    date that is about to be replaced. */}
+                {isOpening ? (
+                  <div className="mt-1.5 flex flex-col items-center gap-1" aria-live="polite">
+                    <Skeleton className="h-2 w-16" />
+                    <Skeleton className="h-2 w-10" />
+                    <span className="sr-only">Opening {t.name}</span>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-stone-400">
+                    {isOpen ? "Open now" : `Saved ${new Date(t.updatedAt).toLocaleDateString()}`}
+                  </div>
+                )}
+              </Tile>
+            );
+          })}
+        </div>
+      )}
+
+    </>
+  );
+
+  /* Full height, so the create row sits at the bottom of a full screen modal
+     rather than floating under a short grid. */
+  return (
+    <div className="flex min-h-full flex-col">
+      {body}
+      {createRow}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
 export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
-  const [templates, setTemplates] = useState([]);
-  const [folders, setFolders] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [dirty, setDirty] = useState(false);
-  const [ready, setReady] = useState(false);
   const [persistent, setPersistent] = useState(true);
-  const [loadError, setLoadError] = useState(null);
+  const [bootError, setBootError] = useState(null);
+  // Which CV is being fetched right now, so its own tile can show a skeleton
+  // rather than the whole browser locking up behind one request.
+  const [opening, setOpening] = useState(null);
+
+  /* ---------- server state ---------- */
+  /* The index and nothing else: folders, CV names, which one is open. A CV
+     document is fetched by id when something opens it, and react-query keeps
+     every document already seen, so going back to one is free. */
+  const { data: ws, isError: indexFailed, error: indexError, refetch: reloadIndex } = useWorkspace();
+  const {
+    readTemplate, prefetchTemplate, cachedTemplate,
+    saveStructure, saveDoc,
+    createTemplate: createRemote,
+    duplicateTemplate: duplicateRemote,
+    deleteTemplate: deleteRemote,
+  } = useWorkspaceActions();
+
+  const templates = ws?.templates ?? [];
+  const folders = ws?.folders ?? [];
+  // There is an editor once a document is in hand, which is what `ready` has
+  // always meant here.
+  const ready = !!activeId;
 
   const [tab, setTab] = useState("manual");
   const [openSections, setOpenSections] = useState({ personal: true });
@@ -943,9 +1455,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   const [confirm, setConfirm] = useState(null);
   const [showGuide, setShowGuide] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
-  // Folder groups start collapsed and stay however you leave them for the
-  // session. Not persisted: which folders you had open is not worth a write.
-  const [openFolders, setOpenFolders] = useState({});
+  const [showNewCV, setShowNewCV] = useState(false);
   /* Which single write is in flight, as a key the buttons compare against.
      One at a time is the truth here: every one of them ends in the same full
      workspace PUT, so there is nothing to run in parallel. */
@@ -962,55 +1472,56 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   const contentRef = useRef(null);
   const stageRef = useRef(null);
 
-  /* ---------- load workspace from the database ---------- */
-  /* The one rule here: never seed a fresh workspace because the load failed.
-     Doing so would show an empty builder and then, on the first save, write
-     that emptiness over real data. Only an actual empty result from the server
-     seeds; anything else stops and offers a retry. */
-  const [loadNonce, setLoadNonce] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoadError(null);
-      let saved;
-      try {
-        saved = await loadWorkspace();
-      } catch (e) {
-        if (cancelled) return;
-        if (e.unauthorized) { onSignOut(); return; }
-        setLoadError(e.message);
-        return;
-      }
-      if (cancelled) return;
+  /* ---------- open whichever CV the index says is open ---------- */
+  /* Runs once, when the index lands. The document for the open CV travelled
+     with that index and is already in the query cache, so this is normally a
+     handover into the editor with no second request; readTemplate is the
+     fallback for the case where it is not.
 
-      if (Array.isArray(saved.templates) && saved.templates.length) {
-        const list = saved.templates.map((t) => ({ ...t, folderId: t.folderId ?? null }));
-        setTemplates(list);
-        setFolders(Array.isArray(saved.folders) ? saved.folders : []);
-        const active = list.find((t) => t.id === saved.activeId) || list[0];
-        setActiveId(active.id);
-        setData(normalizeCV(active.data));
-        setPersistent(true);
-      } else {
-        // Genuinely a new database. Seed it and write the seed straight back so
-        // a first time visitor has something saved rather than something dirty.
-        const first = { id: uid(), name: "Full Stack Developer - Main CV", folderId: null, updatedAt: Date.now(), data: normalizeCV(DEFAULT_DATA) };
-        setTemplates([first]);
-        setFolders([]);
-        setActiveId(first.id);
-        setData(first.data);
+     The one rule here, unchanged: never seed a fresh workspace because a load
+     failed. Only a genuinely empty index seeds; anything else stops and offers
+     a retry, so an unreachable database can never be written over with an
+     empty one. */
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (!ws || bootedRef.current) return;
+    bootedRef.current = true;
+
+    (async () => {
+      if (!ws.templates.length) {
+        const seed = normalizeCV(DEFAULT_DATA);
+        setData(seed);
+        setDirty(false);
         try {
-          await saveWorkspace({ activeId: first.id, templates: [first], folders: [] });
+          const meta = await createRemote({
+            name: "Full Stack Developer - Main CV",
+            folderId: null,
+            data: seed,
+            makeActive: true,
+          });
+          setActiveId(meta.id);
         } catch (e) {
-          if (cancelled) return;
           if (e.unauthorized) { onSignOut(); return; }
+          // The editor still opens on the seed, but nothing has been stored.
+          setActiveId(uid());
           setPersistent(false);
         }
+        return;
       }
-      setReady(true);
+
+      const id = ws.templates.some((t) => t.id === ws.activeId) ? ws.activeId : ws.templates[0].id;
+      try {
+        const doc = cachedTemplate(id) ?? (await readTemplate(id));
+        setData(normalizeCV(doc.data));
+        setDirty(false);
+        setActiveId(id);
+      } catch (e) {
+        if (e.unauthorized) { onSignOut(); return; }
+        bootedRef.current = false;
+        setBootError(e.message);
+      }
     })();
-    return () => { cancelled = true; };
-  }, [loadNonce, onSignOut]);
+  }, [ws, cachedTemplate, readTemplate, createRemote, onSignOut]);
 
   /* Marks a key busy for the life of one async action. finally, so a thrown
      request leaves the button clickable again rather than spinning forever. */
@@ -1032,7 +1543,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   // delete in a single transaction.
   const persist = useCallback(async (list, active, folderList) => {
     try {
-      await saveWorkspace({ activeId: active, templates: list, folders: folderList });
+      await saveStructure({ activeId: active, templates: list, folders: folderList });
       setPersistent(true);
       return true;
     } catch (e) {
@@ -1040,18 +1551,32 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       setPersistent(false);
       return false;
     }
-  }, [onSignOut]);
+  }, [onSignOut, saveStructure]);
 
   // Wrapped here rather than at the call site because Cmd/Ctrl+S reaches it too
   // and should light the same button up.
+  /* One CV, one row. The document goes to /api/template on its own, so saving
+     the CV you are editing never rewrites the others. */
   const saveCurrent = useCallback(() => run("save", async () => {
     if (!activeId) return;
-    const list = templates.map((t) => (t.id === activeId ? { ...t, data, updatedAt: Date.now() } : t));
-    setTemplates(list);
     setDirty(false);
-    const ok = await persist(list, activeId, folders);
-    flash(ok ? "Saved" : "Could not reach the database. Nothing was saved.", ok ? "ok" : "warn");
-  }), [run, activeId, templates, folders, data, persist, flash]);
+    try {
+      await saveDoc({ id: activeId, data });
+      setPersistent(true);
+      flash("Saved");
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      // The dot goes back on: there are still unsaved changes in this tab.
+      setDirty(true);
+      setPersistent(false);
+      flash(
+        e.status === 404
+          ? "That CV no longer exists, so nothing was saved."
+          : "Could not reach the database. Nothing was saved.",
+        "warn",
+      );
+    }
+  }), [run, activeId, data, saveDoc, flash, onSignOut]);
 
   /* ---------- fit the sheet to the space it actually has ---------- */
   /* Fit used to be the constant 0.82, which is only "fit" on a wide desktop. On
@@ -1129,54 +1654,110 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       onYes,
     });
 
-  /* ---------- templates ---------- */
-  const switchTemplate = (id) => {
-    const go = () => {
-      const t = templates.find((x) => x.id === id);
-      if (!t) return;
-      setActiveId(id);
-      setData(normalizeCV(t.data));
+  /* ---------- opening a CV ---------- */
+  /* The only place in the app that fetches a CV document. Everything else
+     works from the index, which is why the browser can list every CV you own
+     without downloading a single one of them. */
+  const loadInto = useCallback(async (id) => {
+    setOpening(id);
+    try {
+      const doc = await readTemplate(id);
+      setData(normalizeCV(doc.data));
       setDirty(false);
-      persist(templates, id, folders);
+      setActiveId(id);
       setShowTemplates(false);
-    };
-    if (dirty) {
-      setConfirm({
-        title: "Switch template without saving?",
-        body: "The current template has unsaved changes. They will be lost.",
-        confirmLabel: "Switch anyway",
-        danger: true,
-        onYes: go,
-      });
-    } else go();
+      // Only the pointer moved, so this sends `{ activeId }` and nothing else:
+      // opening a CV does not rewrite the name and position of every other one.
+      saveStructure({ activeId: id }).catch(() => setPersistent(false));
+      return true;
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return false; }
+      flash(e.status === 404 ? "That CV no longer exists." : "Could not open that CV.", "warn");
+      return false;
+    } finally {
+      setOpening(null);
+    }
+  }, [readTemplate, saveStructure, flash, onSignOut]);
+
+  const openTemplate = (id) => {
+    if (id === activeId) { setShowTemplates(false); return; }
+    if (!dirty) { loadInto(id); return; }
+    setConfirm({
+      title: "Open another CV without saving?",
+      body: "The CV you are editing has unsaved changes. They will be lost.",
+      confirmLabel: "Open anyway",
+      danger: true,
+      onYes: () => loadInto(id),
+    });
   };
 
-  // A new template lands in the folder you are already working in, which is
-  // almost always where you want it. Pass folderId to override.
+  /* ---------- templates ---------- */
+  // A new CV lands in the folder you are looking at, which is almost always
+  // where you want it. Pass folderId to override.
   const createTemplate = async (name, seed, folderId) => {
     const inherited = folderId !== undefined ? folderId : (templates.find((t) => t.id === activeId)?.folderId ?? null);
-    const t = { id: uid(), name: name.trim() || "Untitled CV", folderId: inherited, updatedAt: Date.now(), data: normalizeCV(seed) };
-    const list = [...templates, t];
-    setTemplates(list);
-    setActiveId(t.id);
-    setData(t.data);
-    setDirty(false);
-    await persist(list, t.id, folders);
-    flash(`Created "${t.name}"`);
+    const doc = normalizeCV(seed);
+    try {
+      const meta = await createRemote({
+        name: name.trim() || "Untitled CV",
+        folderId: inherited,
+        data: doc,
+        makeActive: true,
+      });
+      setData(doc);
+      setDirty(false);
+      setActiveId(meta.id);
+      setPersistent(true);
+      flash(`Created "${meta.name}"`);
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setPersistent(false);
+      flash("Could not create that CV. Nothing was saved.", "warn");
+    }
   };
 
+  /* The three ways to start a CV, in one list. The + in the header, the sheet
+     on a phone and the row at the bottom of the browser all render from it, so
+     they can never drift apart. `folderId` is where the new CV lands: the
+     folder you are browsing, or undefined to inherit the open CV's. */
+  const startNewCV = (kind, folderId) => run(`new:${kind}`, () => createTemplate(
+    `CV ${templates.length + 1}`,
+    kind === "blank" ? EMPTY_DATA : kind === "example" ? DEFAULT_DATA : data,
+    folderId,
+  ));
+
+  const newCVItems = (folderId) => [
+    { key: "current", label: "New from current", hint: "A copy of the CV you have open", icon: <Copy size={14} />, onClick: () => startNewCV("current", folderId) },
+    { key: "blank", label: "New blank", hint: "Nothing filled in yet", icon: <Plus size={14} />, onClick: () => startNewCV("blank", folderId) },
+    { key: "example", label: "New from example", hint: "The sample CV, ready to edit", icon: <RotateCcw size={14} />, onClick: () => startNewCV("example", folderId) },
+  ];
+
+  const creating = typeof busy === "string" && busy.startsWith("new:");
+
+  /* The copy is made inside the database, so this costs nothing to send and
+     works on a CV that has never been opened in this tab. It also leaves you
+     where you are: the copy appears beside the original rather than yanking
+     the editor onto it. */
   const duplicateTemplate = async (id) => {
     const t = templates.find((x) => x.id === id);
     if (!t) return;
-    await createTemplate(`${t.name} (copy)`, t.data, t.folderId ?? null);
+    try {
+      await duplicateRemote({ from: id, name: `${t.name} (copy)` });
+      setPersistent(true);
+      flash(`Copied "${t.name}"`);
+    } catch (e) {
+      if (e.unauthorized) { onSignOut(); return; }
+      setPersistent(false);
+      flash("Could not duplicate that CV.", "warn");
+    }
   };
 
   const moveTemplate = async (id, folderId) => {
     const target = folderId || null;
     const list = templates.map((t) => (t.id === id ? { ...t, folderId: target } : t));
-    setTemplates(list);
-    await persist(list, activeId, folders);
+    const ok = await persist(list, activeId, folders);
     const f = folders.find((x) => x.id === target);
+    if (!ok) return flash("Could not move that CV.", "warn");
     flash(f ? `Moved to "${f.name}"` : "Moved out of folders");
   };
 
@@ -1188,17 +1769,24 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       confirmLabel: "Delete template",
       danger: true,
       onYes: async () => {
-        const list = templates.filter((x) => x.id !== id);
-        if (!list.length) {
-          const fresh = { id: uid(), name: "Untitled CV", updatedAt: Date.now(), data: normalizeCV(EMPTY_DATA) };
-          list.push(fresh);
+        const rest = templates.filter((x) => x.id !== id);
+        try {
+          await deleteRemote(id);
+        } catch (e) {
+          if (e.unauthorized) { onSignOut(); return; }
+          setPersistent(false);
+          flash("Could not delete that CV.", "warn");
+          return;
         }
-        const nextActive = id === activeId ? list[0].id : activeId;
-        setTemplates(list);
-        setActiveId(nextActive);
-        if (id === activeId) { setData(normalizeCV(list[0].data)); setDirty(false); }
-        await persist(list, nextActive, folders);
         flash("Template deleted");
+
+        // Deleting the CV you were editing has to land you somewhere: the next
+        // one along, or a fresh blank if that was the last one standing.
+        if (id === activeId) {
+          setDirty(false);
+          if (rest.length) await loadInto(rest[0].id);
+          else await createTemplate("Untitled CV", EMPTY_DATA, null);
+        }
       },
     });
   };
@@ -1219,10 +1807,8 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       onYes: async () => {
         const nextFolders = folders.filter((x) => x.id !== id);
         const list = templates.map((t) => (t.folderId === id ? { ...t, folderId: null } : t));
-        setFolders(nextFolders);
-        setTemplates(list);
-        await persist(list, activeId, nextFolders);
-        flash("Folder deleted");
+        const ok = await persist(list, activeId, nextFolders);
+        flash(ok ? "Folder deleted" : "Could not delete that folder.", ok ? "ok" : "warn");
       },
     });
   };
@@ -1235,24 +1821,19 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
     if (!naming || !name) { setNaming(null); return; }
     if (naming.kind === "template") {
       const list = templates.map((t) => (t.id === naming.id ? { ...t, name } : t));
-      setTemplates(list);
-      await persist(list, activeId, folders);
-      flash("Renamed");
+      const ok = await persist(list, activeId, folders);
+      flash(ok ? "Renamed" : "Could not rename that CV.", ok ? "ok" : "warn");
     } else if (naming.kind === "folder-new") {
       const next = [...folders, { id: uid(), name, createdAt: Date.now() }];
-      setFolders(next);
-      await persist(templates, activeId, next);
-      flash(`Folder "${name}" created`);
+      const ok = await persist(templates, activeId, next);
+      flash(ok ? `Folder "${name}" created` : "Could not create that folder.", ok ? "ok" : "warn");
     } else if (naming.kind === "folder-rename") {
       const next = folders.map((f) => (f.id === naming.id ? { ...f, name } : f));
-      setFolders(next);
-      await persist(templates, activeId, next);
-      flash("Folder renamed");
+      const ok = await persist(templates, activeId, next);
+      flash(ok ? "Folder renamed" : "Could not rename that folder.", ok ? "ok" : "warn");
     }
     setNaming(null);
   });
-
-  const grouped = useMemo(() => groupTemplates(templates, folders), [templates, folders]);
 
   /* ---------- JSON ---------- */
   const applyImport = (raw) => {
@@ -1323,7 +1904,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   /* A failed load is a dead end on purpose: no editor, so there is nothing to
      accidentally save over the workspace that is still sitting in the
      database. */
-  if (loadError) {
+  if (indexFailed || bootError) {
     return (
       <div className="h-screen flex items-center justify-center px-4" style={{ background: C.workspace }}>
         <div className="max-w-sm text-center">
@@ -1331,12 +1912,12 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
             <AlertTriangle size={18} />
           </div>
           <h1 className="text-sm font-semibold text-stone-900 mb-1">Could not load your workspace</h1>
-          <p className="text-xs text-stone-500 mb-4">{loadError}</p>
+          <p className="text-xs text-stone-500 mb-4">{indexError?.message || bootError}</p>
           <p className="text-[11px] text-stone-400 mb-5">
             Nothing has been changed. Your saved CVs are still in the database.
           </p>
           <div className="flex justify-center gap-2">
-            <Btn variant="primary" onClick={() => setLoadNonce((n) => n + 1)}>
+            <Btn variant="primary" onClick={() => { setBootError(null); bootedRef.current = false; reloadIndex(); }}>
               <RotateCcw size={14} /> Try again
             </Btn>
             <Btn variant="outline" onClick={onSignOut}><LogOut size={14} /> Sign out</Btn>
@@ -1387,6 +1968,9 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
         <Btn size="icon" variant="outline" className="shrink-0" onClick={renameActive} aria-label="Rename this template" title="Rename this template">
           <Pencil size={14} />
         </Btn>
+
+        {/* Below sm this gives way to the floating button on the home screen. */}
+        <NewCVMenu items={newCVItems()} busy={creating} />
 
         <div className="hidden sm:block flex-1" />
 
@@ -1567,6 +2151,24 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
         ))}
       </div>
 
+      {/* ---------- New CV, on a phone ---------- */}
+      {/* Deliberately not while the browser is open: that has its own create
+          row, which puts the new CV in the folder you are actually looking at. */}
+      {!showTemplates && (
+        <button
+          type="button"
+          onClick={() => setShowNewCV(true)}
+          aria-label="New CV"
+          // Clear of the Edit/Preview bar, and of the home indicator under it.
+          className="no-print sm:hidden fixed right-4 bottom-16 z-40 flex h-14 w-14 items-center justify-center rounded-2xl text-white shadow-lg transition-transform active:scale-95"
+          style={{ background: C.accent }}
+        >
+          <Plus size={24} />
+        </button>
+      )}
+
+      {showNewCV && <NewCVSheet items={newCVItems()} onClose={() => setShowNewCV(false)} />}
+
       {/* ---------- Toast ---------- */}
       {toast && (
         <div
@@ -1578,138 +2180,24 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       )}
 
       {/* ---------- Templates modal ---------- */}
-      <Modal open={showTemplates} title="Templates" onClose={() => setShowTemplates(false)} wide>
-        <div className="flex items-center gap-2 mb-3">
-          <p className="flex-1 text-[11px] text-stone-500">
-            Folders are labels, not containers. Deleting one never deletes the CVs inside it.
-          </p>
-          <Btn
-            variant="outline"
-            size="sm"
-            onClick={() => askName({ kind: "folder-new", title: "New folder", label: "Folder name" })}
-          >
-            <FolderPlus size={14} /> New folder
-          </Btn>
-        </div>
-
-        <div className="space-y-2 mb-4">
-          {grouped.map(({ folder, items }) => {
-            const key = folder ? folder.id : "loose";
-            const open = !!openFolders[key];
-            const holdsActive = items.some((t) => t.id === activeId);
-            return (
-              <div key={key} className="rounded-lg border border-stone-200 overflow-hidden">
-                <div className="flex items-center gap-1 pr-2 bg-stone-50">
-                  <button
-                    onClick={() => setOpenFolders((o) => ({ ...o, [key]: !o[key] }))}
-                    className="flex items-center gap-1.5 flex-1 min-w-0 px-2.5 py-2 text-left hover:bg-stone-100 focus:outline-none focus-visible:bg-stone-100"
-                    aria-expanded={open}
-                  >
-                    <ChevronRight size={14} className={`text-stone-400 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
-                    <Folder size={13} className={`shrink-0 ${folder ? "text-stone-500" : "text-stone-300"}`} />
-                    <span className={`text-xs font-semibold truncate ${folder ? "text-stone-700" : "text-stone-400"}`}>
-                      {folder ? folder.name : "No folder"}
-                    </span>
-                    <span className="text-[11px] text-stone-400 tabular-nums shrink-0">({items.length})</span>
-                    {/* Groups are collapsed on open, so flag the one holding the
-                        current CV rather than making you expand each to find it. */}
-                    {holdsActive && !open && (
-                      <span
-                        className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                        style={{ background: C.accentSoft, color: C.accent }}
-                      >
-                        Open now
-                      </span>
-                    )}
-                  </button>
-                  {folder && (
-                    <>
-                      <Btn
-                        size="icon"
-                        onClick={() => askName({ kind: "folder-rename", id: folder.id, title: "Rename folder", label: "Folder name" }, folder.name)}
-                        aria-label={`Rename folder ${folder.name}`}
-                      >
-                        <Pencil size={12} />
-                      </Btn>
-                      <Btn size="icon" onClick={() => deleteFolder(folder.id)} aria-label={`Delete folder ${folder.name}`} className="hover:text-red-700 hover:bg-red-50">
-                        <Trash2 size={12} />
-                      </Btn>
-                    </>
-                  )}
-                </div>
-
-                {open && (
-                  <div className="border-t border-stone-200 p-2 space-y-1.5">
-                    {items.length === 0 ? (
-                      <p className="text-[11px] text-stone-400 italic px-1.5 py-1">
-                        Empty. Move a template here with the folder dropdown on its row.
-                      </p>
-                    ) : (
-                      items.map((t) => (
-                        <div
-                          key={t.id}
-                          className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${t.id === activeId ? "border-stone-400 bg-stone-50" : "border-stone-200"}`}
-                        >
-                          <button onClick={() => switchTemplate(t.id)} className="flex-1 text-left min-w-0">
-                            <div className="text-sm font-medium text-stone-900 truncate">{t.name}</div>
-                            <div className="text-[11px] text-stone-500">
-                              {t.id === activeId ? "Open now" : `Saved ${new Date(t.updatedAt).toLocaleDateString()}`}
-                            </div>
-                          </button>
-                          <select
-                            value={t.folderId || ""}
-                            onChange={(e) => run(`move:${t.id}`, () => moveTemplate(t.id, e.target.value))}
-                            disabled={busy === `move:${t.id}`}
-                            aria-label={`Move ${t.name} to a folder`}
-                            title="Move to folder"
-                            className="shrink-0 max-w-[9rem] rounded-md border border-stone-300 bg-white px-1.5 py-1 text-xs text-stone-600 cursor-pointer focus:outline-none focus:border-stone-500 disabled:opacity-50 disabled:cursor-wait"
-                          >
-                            <option value="">No folder</option>
-                            {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                          </select>
-                          <Btn size="icon" onClick={() => askName({ kind: "template", id: t.id, title: "Rename template", label: "Template name" }, t.name)} aria-label="Rename"><Pencil size={13} /></Btn>
-                          <Btn
-                            size="icon"
-                            loading={busy === `dup:${t.id}`}
-                            onClick={() => run(`dup:${t.id}`, () => duplicateTemplate(t.id))}
-                            aria-label="Duplicate"
-                          >
-                            <Copy size={13} />
-                          </Btn>
-                          <Btn size="icon" onClick={() => deleteTemplate(t.id)} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={13} /></Btn>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap gap-2 pt-3 border-t border-stone-200">
-          <Btn
-            variant="outline"
-            loading={busy === "new:current"}
-            onClick={() => run("new:current", () => createTemplate(`CV ${templates.length + 1}`, data))}
-          >
-            <Copy size={14} /> New from current
-          </Btn>
-          <Btn
-            variant="outline"
-            loading={busy === "new:blank"}
-            onClick={() => run("new:blank", () => createTemplate(`CV ${templates.length + 1}`, EMPTY_DATA))}
-          >
-            <Plus size={14} /> New blank
-          </Btn>
-          <Btn
-            variant="outline"
-            loading={busy === "new:example"}
-            onClick={() => run("new:example", () => createTemplate(`CV ${templates.length + 1}`, DEFAULT_DATA))}
-          >
-            <RotateCcw size={14} /> New from example
-          </Btn>
-        </div>
+      <Modal open={showTemplates} title="Your CVs" onClose={() => setShowTemplates(false)} full>
+        <TemplateBrowser
+          folders={folders}
+          templates={templates}
+          activeId={activeId}
+          opening={opening}
+          busy={busy}
+          onOpen={openTemplate}
+          onPrefetch={prefetchTemplate}
+          onNewFolder={() => askName({ kind: "folder-new", title: "New folder", label: "Folder name" })}
+          onRenameFolder={(f) => askName({ kind: "folder-rename", id: f.id, title: "Rename folder", label: "Folder name" }, f.name)}
+          onDeleteFolder={deleteFolder}
+          onRenameTemplate={(t) => askName({ kind: "template", id: t.id, title: "Rename template", label: "Template name" }, t.name)}
+          onDuplicate={(id) => run(`dup:${id}`, () => duplicateTemplate(id))}
+          onDelete={deleteTemplate}
+          onMove={(id, folderId) => run(`move:${id}`, () => moveTemplate(id, folderId))}
+          onCreate={startNewCV}
+        />
 
         {!persistent && (
           <p className="mt-4 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-2">
