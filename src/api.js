@@ -6,9 +6,8 @@
    `call`, so a 401 is recognised in exactly one place and every caller gets the
    same shaped error to act on.
 
-   Note what is missing: there is no "load everything" call. The index carries
-   folders and CV names, and a CV document is fetched by id when something
-   opens it. Caching and deduplication of those requests is queries.js. */
+   The library reads one folder at a time. CV documents are fetched only
+   when opened. Caching and deduplication live in queries.js. */
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -54,17 +53,18 @@ export const signIn = (email, password) =>
 
 export const signOut = () => call("/api/logout", { method: "POST" });
 
-/* ---------------- the index ---------------- */
+/* ---------------- workspace and library ---------------- */
 
-/* Folders, CV names and which CV is open. `withActive` asks for the open CV's
-   document to ride along, which is worth one slightly larger response on the
-   first load and nothing at all on the refetches after it. */
-export const fetchWorkspace = ({ withActive = false } = {}) =>
-  call(`/api/workspace${withActive ? "?withActive=1" : ""}`);
+export const fetchCurrent = () => call("/api/workspace?current=1");
 
-/* Folders, names, filing, order, and which CV is open. Any subset: sending
-   `{ activeId }` alone is how opening a CV is recorded. Never carries a CV
-   document — saveTemplate does that. */
+export const fetchFolder = (id, signal) =>
+  call(`/api/workspace?folder=${encodeURIComponent(id ?? "")}`, { signal });
+
+export const searchLibrary = (term, signal) =>
+  call(`/api/workspace?q=${encodeURIComponent(term)}`, { signal });
+
+export const changeLibrary = (change) => call("/api/workspace", json("PATCH", change));
+
 export const saveStructure = (structure) => call("/api/workspace", json("PUT", structure));
 
 /* ---------------- one CV at a time ---------------- */
@@ -73,8 +73,8 @@ const templateUrl = (id) => `/api/template?id=${encodeURIComponent(id)}`;
 
 export const fetchTemplate = (id) => call(templateUrl(id));
 
-export const createTemplate = ({ name, folderId = null, data, makeActive = false }) =>
-  call("/api/template", json("POST", { name, folderId, data, makeActive }));
+export const createTemplate = ({ name, numberedName, folderId = null, data, makeActive = false }) =>
+  call("/api/template", json("POST", { name, numberedName, folderId, data, makeActive }));
 
 // The document is copied inside the database: nothing is downloaded to be
 // uploaded again, so this costs the same whether the CV is open or not.

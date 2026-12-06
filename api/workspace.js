@@ -1,12 +1,9 @@
 import { requireSession } from "./_lib/session.js";
-import { loadIndex, loadTemplate, saveStructure, validateStructure } from "./_lib/db.js";
+import { loadCurrent, loadFolder, loadIndex, loadTemplate, saveStructure, searchLibrary, updateLibrary, validateLibraryChange, validateStructure } from "./_lib/db.js";
 
-/* The index: folders, CV names, and which CV is open. No CV documents — those
-   come from /api/template, one at a time, when something actually opens one.
-
-   GET  /api/workspace              the index alone
-   GET  /api/workspace?withActive=1 the index plus the open CV's document
-   PUT  /api/workspace              folders, names, filing and order; never data */
+/* GET ?current=1 opens the selected CV. GET ?folder=ID lists only direct
+   children, with an empty ID for the root. PATCH changes one library item.
+   GET and PUT without a scope retain the original workspace contract. */
 export default async function handler(req, res) {
   // This is the real gate. The static shell is just markup; every byte of CV
   // data enters and leaves through here and /api/template, and here you need a
@@ -17,6 +14,23 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "GET") {
+      if (req.query?.current === "1") return res.status(200).json(await loadCurrent());
+      const search = req.query?.q;
+      if (search !== undefined) {
+        if (typeof search !== "string" || !search.trim() || search.length > 200) {
+          return res.status(400).json({ error: "Enter a search term between 1 and 200 characters." });
+        }
+        return res.status(200).json(await searchLibrary(search.trim()));
+      }
+      const folderId = req.query?.folder;
+      if (folderId !== undefined) {
+        if (typeof folderId !== "string" || folderId.length > 64) {
+          return res.status(400).json({ error: "Choose a valid folder." });
+        }
+        const contents = await loadFolder(folderId || null);
+        if (!contents) return res.status(404).json({ error: "That folder no longer exists." });
+        return res.status(200).json(contents);
+      }
       const index = await loadIndex();
 
       /* The one document the browser is certain to need is the one it is about
@@ -34,6 +48,16 @@ export default async function handler(req, res) {
       return res.status(200).json(index);
     }
 
+    if (req.method === "PATCH") {
+      const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+      const problem = validateLibraryChange(body);
+      if (problem) return res.status(400).json({ error: problem });
+      if (!(await updateLibrary(body))) {
+        return res.status(404).json({ error: "The CV or folder could not be found." });
+      }
+      return res.status(200).json({ ok: true });
+    }
+
     if (req.method === "PUT") {
       const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
       const problem = validateStructure(body);
@@ -42,12 +66,16 @@ export default async function handler(req, res) {
       return res.status(200).json({ ok: true, savedAt: Date.now() });
     }
 
-    res.setHeader("Allow", "GET, PUT");
+    res.setHeader("Allow", "GET, PUT, PATCH");
     return res.status(405).json({ error: "Method not allowed." });
   } catch (e) {
     // Logged in full for the Vercel dashboard, summarised for the client: the
     // message can carry connection details that should not reach a browser.
     console.error("[workspace]", req.method, e);
-    return res.status(500).json({ error: "The database could not be reached. Your changes were not saved." });
+    return res.status(500).json({
+      error: req.method === "GET"
+        ? "Could not load your CV library. Try again."
+        : "The database could not be reached. Your changes were not saved.",
+    });
   }
 }

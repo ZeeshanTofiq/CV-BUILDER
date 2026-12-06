@@ -49,11 +49,11 @@ export default async function handler(req, res) {
 
     if (req.method === "POST") {
       const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-      const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim() : "Untitled CV";
+      const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim() : null;
 
       if (body?.from) {
         if (typeof body.from !== "string") return res.status(400).json({ error: "from must be a string." });
-        const copy = await copyTemplate({ fromId: body.from, id: newId(), name });
+        const copy = await copyTemplate({ fromId: body.from, id: newId(), name: name ?? "Untitled CV" });
         if (!copy) return res.status(404).json({ error: "The CV being copied no longer exists." });
         if (body.makeActive) await setActive(copy.id);
         return res.status(201).json(copy);
@@ -63,7 +63,7 @@ export default async function handler(req, res) {
       if (problem) return res.status(400).json({ error: problem });
       const made = await createTemplate({
         id: newId(),
-        name,
+        name: name ?? (body.numberedName === true ? null : "Untitled CV"),
         folderId: body.folderId ?? null,
         data: body.data,
       });

@@ -7,14 +7,15 @@ TypeScript, no test suite.
 ```
 src/         React app        (CVBuilder.jsx, App.jsx, LoginPage.jsx, index.css)
              api.js           the only place the browser calls the server
-             queries.js       react-query: the index, and one CV document at a time
+             queries.js       react-query: scoped folder listings and individual CV documents
 api/         Vercel functions (login, logout, session, workspace, template;
                                _lib/ = db + session)
 middleware.js  edge auth gate for the app shell
 ```
 
-CVs load lazily: the index carries folder and CV names only, and a document is fetched
-by id when someone opens it. On cold startup, `?withActive=1` can include the open CV separately. Do not reintroduce a load-everything call.
+Startup fetches only the selected CV. Open the CV library to load the root listing.
+Each folder request returns its immediate child folders and CV metadata. Fetch a full
+CV document only when it is opened. Keep library writes scoped to the affected item.
 
 ## Rules
 

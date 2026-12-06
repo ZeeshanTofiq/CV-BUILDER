@@ -3,7 +3,7 @@
 A two panel CV builder that reproduces the layout of the reference CV
 (`Zeeshan Tofiq Full Stack Developer CV.pdf`) as an editable, exportable document.
 
-Left panel: structured forms and JSON import.
+Collapsible editor sidebar with Manual and Upload JSON panels.
 Right panel: a live A4 sheet with dashed guides showing exactly where the PDF will break.
 
 ## Files
@@ -13,7 +13,7 @@ Right panel: a live A4 sheet with dashed guides showing exactly where the PDF wi
 | `App.jsx` | The auth gate. Picks between the login screen and the builder. |
 | `LoginPage.jsx` | Email and password form. |
 | `api.js` | Every call the browser makes to the backend. |
-| `queries.js` | react-query wiring: the index, and one CV document at a time. |
+| `queries.js` | React Query wiring for folder listings and individual CV documents. |
 | `CVBuilder.jsx` | The builder itself. One file, no local state libraries. |
 | `cv-sample.json` | The reference CV in the app's JSON schema. Also the schema example. |
 | `README.md` | This file. |
@@ -23,7 +23,7 @@ Outside `src/`:
 | File | What it is |
 |---|---|
 | `api/login.js`, `api/logout.js`, `api/session.js` | Sign in, sign out, "am I signed in". |
-| `api/workspace.js` | The index: folders, CV names, which one is open. No documents. |
+| `api/workspace.js` | Startup, folder listings, and library changes. |
 | `api/template.js` | One CV document at a time, by id. Create, read, save, delete. |
 | `api/_lib/session.js` | Signs and verifies the session cookie. Web Crypto only. |
 | `api/_lib/db.js` | Turso schema, the index and document reads, and the writes. |
@@ -115,6 +115,7 @@ Three tables, created on first use:
 
 ```sql
 folders    (id, name, position, created_at)
+folder_parents (folder_id, parent_id)
 templates  (id, name, folder_id, position, updated_at, data)
 workspace  (id = 1, active_id)
 ```
@@ -129,33 +130,18 @@ second user means a user column on all three tables and a `WHERE` on every query
 
 ### Nothing loads a CV you are not looking at
 
-The index and the documents are separate requests, and that is the single most important
-thing about this layer.
+The editor starts with `GET /api/workspace?current=1`, which reads the selected CV.
+The library fetches `GET /api/workspace?folder=` when opened and requests each folder
+as the user enters it. Folder responses contain direct children and CV metadata.
+Search can filter the current listing or request matching names and their locations
+across the library with `GET /api/workspace?q=…`. The library reads a CV document
+by ID only when the user opens it.
 
-`loadIndex` selects every column of `templates` **except `data`**: folder names, CV names,
-when each was last saved. That is what the app fetches on load and what the browser draws
-its folder grid from, so opening the app costs one small row per CV however many there are
-and however long they get. `loadTemplate(id)` is the only thing that reads `data`, and it
-reads exactly one row.
+### Writes
 
-A CV document therefore crosses the network when, and only when, someone opens that CV.
-`src/queries.js` caches each one under `["template", id]`, so going back to a CV you have
-already looked at costs nothing, and the first load carries the open CV's document with the
-index (`?withActive=1`) rather than spending a second round trip on the one document it is
-certain to need.
-
-### Two kinds of write, on purpose
-
-`saveStructure` handles folders, CV names, filing, order and which CV is open — everything
-except the documents. Both of its arrays are optional, so opening a CV sends `{ activeId }`
-and nothing else. It reconciles what it is given: folders that vanished are deleted, the
-rest are inserted or updated, and array indices are written to `position`, all in one
-`batch(..., "write")` that libsql runs as a transaction.
-
-It updates template rows but never inserts or deletes one, because it carries no `data`: a
-row it created would be a CV with no document, and a row it deleted would take a document
-the client never held with it. Creating, saving and deleting a CV are `api/template.js`,
-by id.
+`PATCH /api/workspace` creates, renames, or deletes one folder, or renames or moves
+one CV. `PUT /api/workspace` with `{ activeId }` records which CV is open.
+Creating, saving, and deleting CV documents use `api/template.js`.
 
 Duplicating is worth a note: the copy is made with `INSERT ... SELECT` inside the database,
 so duplicating a CV you have never opened downloads nothing and uploads nothing.
@@ -168,8 +154,7 @@ real data. Only a genuine empty result from the server seeds the example CV. A n
 a 500, a Turso outage: all of them stop at a retry screen with no editor behind it, so there
 is nothing to accidentally save over what is still sitting in the database.
 
-The same rule covers the documents. If the index loads but the open CV's document cannot be
-fetched, the app stops at the same retry screen rather than opening an editor over a CV it
+The same rule covers the documents. If the selected CV's document cannot be read, the app stops at the same retry screen rather than opening an editor over a CV it
 could not read.
 
 ## Authentication
@@ -321,39 +306,14 @@ one behind rather than an empty picker.
 The pencil beside the template name in the header renames the open template without going
 through the Templates modal, which is the one template action you reach for mid-edit.
 
-**Folders.** A folder is a label on a template, not a container that owns it: `folderId` is a
-field on the template and `folders` is a flat sibling list in the workspace. Two things follow
-from that, both deliberate:
+**Folders.** Open a folder and select **New folder** to create a subfolder. The
+breadcrumb lets you go back to a parent. Use the CV tile’s **Move to folder**
+action to browse to a destination. A new CV created in the library goes into the
+folder you’re viewing, and a duplicate stays beside its source.
 
-- Deleting a folder never deletes a CV. Its templates lose their `folderId` and reappear under
-  No folder, and the confirm dialog says how many will move.
-- A template pointing at a folder that no longer exists falls back to No folder rather than
-  vanishing from the list. `groupTemplates` is the single pure function responsible, and it is
-  written so that every template in equals a template out, whatever the folder state.
-
-New folders come from New folder in the Templates modal. Moving a template is the folder
-dropdown on its row. A new template inherits the folder of the one you were working in, and a
-duplicate stays beside its source, since that is where you almost always want them.
-
-Every group is an accordion and every one starts collapsed, No folder included, so the modal
-opens as a short list of folder names and counts however many CVs the workspace holds. A
-collapsed group renders none of its rows at all rather than hiding them with CSS. Expanded
-state lives in component state, not storage: it survives closing and reopening the modal
-during a session and resets on reload, which is what makes collapsed-by-default hold.
-
-Because nothing is open on arrival, the group holding the current CV carries an *Open now*
-chip on its header, so you can see where you are without expanding each folder to look. The
-chip drops away once that group is expanded, since the row inside already says the same thing.
-
-Folders are display grouping only. They do not appear in the exported JSON, which is a single
-CV rather than the workspace, and they never touch the rendered document.
-
-**Workspace shape.** One key in storage, `cvbuilder:v1:workspace`, holding
-`{ activeId, templates, folders }`. Workspaces saved before folders existed have neither
-`folders` nor `folderId`; both are filled in on load, so an older workspace opens without
-migration. Every write passes the whole workspace explicitly rather than reading it back out
-of a closure, so two updates landing in the same tick cannot overwrite each other with stale
-arrays.
+Deleting a folder moves its direct CVs and subfolders up one level. At the top
+level, those CVs become unfiled. Existing folders without a parent remain at the
+top level. Folder placement stays outside the exported CV JSON.
 
 **Reordering.** Up and down buttons rather than drag and drop. They work on touch, they
 work with a keyboard, and they do not need a drag library.

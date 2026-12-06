@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import CVBuilder from "./CVBuilder.jsx";
 import LoginPage from "./LoginPage.jsx";
 import { getSession, signOut } from "./api.js";
@@ -10,6 +11,7 @@ const C = { workspace: "#E7E5E0" };
    showing the right screen rather than about security. It also covers the case
    middleware cannot: a session that expires while the tab is open. */
 export default function App() {
+  const queryClient = useQueryClient();
   const [auth, setAuth] = useState("checking"); // checking | out | in
   const [email, setEmail] = useState("");
 
@@ -38,10 +40,11 @@ export default function App() {
      local state is already signed out and the next request will 401 anyway. */
   const signedOut = useCallback(async () => {
     try { await signOut(); } catch { /* clearing local state matters more */ }
+    queryClient.clear();
     setEmail("");
     setAuth("out");
     if (window.location.pathname !== "/login") window.history.replaceState(null, "", "/login");
-  }, []);
+  }, [queryClient]);
 
   if (auth === "checking") {
     return (
