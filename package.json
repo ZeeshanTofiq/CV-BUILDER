@@ -7,6 +7,7 @@
     "dev": "vite",
     "dev:vercel": "vercel dev",
     "build": "vite build",
+    "setup:admin": "node scripts/setup-admin.js",
     "lint": "oxlint",
     "preview": "vite preview"
   },

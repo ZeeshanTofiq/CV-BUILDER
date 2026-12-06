@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { requireSession } from "./_lib/session.js";
+import { requireSession } from "./_lib/auth.js";
 import {
   copyTemplate,
   createTemplate,
   deleteTemplate,
   loadTemplate,
   saveTemplate,
-  setActive,
   validateDoc,
 } from "./_lib/db.js";
 
@@ -33,7 +32,9 @@ const readId = (req) => {
 };
 
 export default async function handler(req, res) {
-  if (!(await requireSession(req, res))) return;
+  const session = await requireSession(req, res);
+  if (!session) return;
+  const userId = session.user.id;
 
   res.setHeader("Cache-Control", "no-store");
 
@@ -42,7 +43,7 @@ export default async function handler(req, res) {
       const id = readId(req);
       if (!id) return res.status(400).json({ error: "An id is required." });
 
-      const t = await loadTemplate(id);
+      const t = await loadTemplate(userId, id);
       if (!t) return res.status(404).json({ error: "That CV no longer exists." });
       return res.status(200).json(t);
     }
@@ -53,21 +54,20 @@ export default async function handler(req, res) {
 
       if (body?.from) {
         if (typeof body.from !== "string") return res.status(400).json({ error: "from must be a string." });
-        const copy = await copyTemplate({ fromId: body.from, id: newId(), name: name ?? "Untitled CV" });
+        const copy = await copyTemplate(userId, { fromId: body.from, id: newId(), name: name ?? "Untitled CV", makeActive: body.makeActive === true });
         if (!copy) return res.status(404).json({ error: "The CV being copied no longer exists." });
-        if (body.makeActive) await setActive(copy.id);
         return res.status(201).json(copy);
       }
 
       const problem = validateDoc(body);
       if (problem) return res.status(400).json({ error: problem });
-      const made = await createTemplate({
+      const made = await createTemplate(userId, {
         id: newId(),
         name: name ?? (body.numberedName === true ? null : "Untitled CV"),
         folderId: body.folderId ?? null,
         data: body.data,
+        makeActive: body.makeActive === true,
       });
-      if (body.makeActive) await setActive(made.id);
       return res.status(201).json(made);
     }
 
@@ -79,7 +79,7 @@ export default async function handler(req, res) {
       const problem = validateDoc(body);
       if (problem) return res.status(400).json({ error: problem });
 
-      const savedAt = await saveTemplate(id, {
+      const savedAt = await saveTemplate(userId, id, {
         data: body.data,
         name: body.name,
         folderId: body.folderId,
@@ -94,15 +94,15 @@ export default async function handler(req, res) {
       const id = readId(req);
       if (!id) return res.status(400).json({ error: "An id is required." });
 
-      const gone = await deleteTemplate(id);
+      const gone = await deleteTemplate(userId, id);
       if (!gone) return res.status(404).json({ error: "That CV no longer exists." });
       return res.status(200).json({ ok: true, id });
     }
 
     res.setHeader("Allow", "GET, POST, PUT, DELETE");
     return res.status(405).json({ error: "Method not allowed." });
-  } catch (e) {
-    console.error("[template]", req.method, e);
+  } catch (error) {
+    console.error("[template]", req.method, error.code ?? error.name);
     return res.status(500).json({ error: "The database could not be reached. Your changes were not saved." });
   }
 }

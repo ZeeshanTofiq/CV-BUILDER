@@ -6,9 +6,9 @@ import { readCookie, verifySession } from "./api/_lib/session.js";
    on its own if middleware is unavailable. Three independent layers, each of
    which is enough by itself.
 
-   Only the two SPA entry paths are matched. Assets, /api and everything else
+   Only the SPA entry paths are matched. Assets, /api and everything else
    fall straight through. */
-export const config = { matcher: ["/", "/login"] };
+export const config = { matcher: ["/", "/login", "/manage-users"] };
 
 export default async function middleware(request) {
   const url = new URL(request.url);
@@ -18,7 +18,10 @@ export default async function middleware(request) {
   );
   const atLogin = url.pathname === "/login";
 
-  if (!claims && !atLogin) return Response.redirect(new URL("/login", url), 307);
-  if (claims && atLogin) return Response.redirect(new URL("/", url), 307);
-  return undefined; // signed in on /, or signed out on /login: carry on
+  if (!claims && !atLogin) {
+    const login = new URL("/login", url);
+    if (url.pathname === "/manage-users") login.searchParams.set("next", url.pathname);
+    return Response.redirect(login, 307);
+  }
+  return undefined; // Only the API can tell whether a signed cookie was revoked.
 }

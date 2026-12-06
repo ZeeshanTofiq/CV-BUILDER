@@ -23,15 +23,17 @@ export class ApiError extends Error {
   }
 }
 
-async function call(path, options) {
+async function call(path, options, accountId) {
   let res;
   try {
-    res = await fetch(path, { credentials: "same-origin", ...options });
+    const headers = new Headers(options?.headers);
+    if (accountId) headers.set("X-CV-Account", accountId);
+    res = await fetch(path, { credentials: "same-origin", ...options, headers });
   } catch {
     throw new ApiError("Could not reach the server. Check your connection and try again.");
   }
 
-  if (res.status === 401) {
+  if (res.status === 401 && path !== "/api/login") {
     throw new ApiError("Your session has ended. Please sign in again.", { status: 401, unauthorized: true });
   }
 
@@ -51,37 +53,29 @@ export const getSession = () => call("/api/session");
 export const signIn = (email, password) =>
   call("/api/login", json("POST", { email, password }));
 
-export const signOut = () => call("/api/logout", { method: "POST" });
-
-/* ---------------- workspace and library ---------------- */
-
-export const fetchCurrent = () => call("/api/workspace?current=1");
-
-export const fetchFolder = (id, signal) =>
-  call(`/api/workspace?folder=${encodeURIComponent(id ?? "")}`, { signal });
-
-export const searchLibrary = (term, signal) =>
-  call(`/api/workspace?q=${encodeURIComponent(term)}`, { signal });
-
-export const changeLibrary = (change) => call("/api/workspace", json("PATCH", change));
-
-export const saveStructure = (structure) => call("/api/workspace", json("PUT", structure));
-
-/* ---------------- one CV at a time ---------------- */
+export const signOut = (accountId) => call("/api/logout", { method: "POST" }, accountId);
 
 const templateUrl = (id) => `/api/template?id=${encodeURIComponent(id)}`;
 
-export const fetchTemplate = (id) => call(templateUrl(id));
-
-export const createTemplate = ({ name, numberedName, folderId = null, data, makeActive = false }) =>
-  call("/api/template", json("POST", { name, numberedName, folderId, data, makeActive }));
-
-// The document is copied inside the database: nothing is downloaded to be
-// uploaded again, so this costs the same whether the CV is open or not.
-export const duplicateTemplate = ({ from, name, makeActive = false }) =>
-  call("/api/template", json("POST", { from, name, makeActive }));
-
-export const saveTemplate = (id, { data, name, folderId }) =>
-  call(templateUrl(id), json("PUT", { data, name, folderId }));
-
-export const deleteTemplate = (id) => call(templateUrl(id), { method: "DELETE" });
+export function accountApi(accountId) {
+  const request = (path, options) => call(path, options, accountId);
+  return {
+    fetchAccounts: (signal) => request("/api/users", { signal }),
+    createAccount: (account) => request("/api/users", json("POST", account)),
+    resetPassword: (id, password) =>
+      request(`/api/users?id=${encodeURIComponent(id)}`, json("PATCH", { password })),
+    fetchCurrent: () => request("/api/workspace?current=1"),
+    fetchFolder: (id, signal) =>
+      request(`/api/workspace?folder=${encodeURIComponent(id ?? "")}`, { signal }),
+    searchLibrary: (term, signal) =>
+      request(`/api/workspace?q=${encodeURIComponent(term)}`, { signal }),
+    changeLibrary: (change) => request("/api/workspace", json("PATCH", change)),
+    saveStructure: (structure) => request("/api/workspace", json("PUT", structure)),
+    fetchTemplate: (id) => request(templateUrl(id)),
+    createTemplate: (document) => request("/api/template", json("POST", document)),
+    duplicateTemplate: ({ from, name, makeActive = false }) =>
+      request("/api/template", json("POST", { from, name, makeActive })),
+    saveTemplate: (id, document) => request(templateUrl(id), json("PUT", document)),
+    deleteTemplate: (id) => request(templateUrl(id), { method: "DELETE" }),
+  };
+}

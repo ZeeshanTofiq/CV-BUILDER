@@ -33,13 +33,10 @@ Outside `src/`:
 
 ## Environment variables
 
-All five are required. There are no defaults and no fallbacks: a missing one produces a
-clear 500 rather than a silently insecure app. See `.env.example` for the annotated copy.
+Set the signing secret and the Turso connection on the server. See `.env.example` and the [first administrator setup](../README.md#first-administrator-and-existing-cvs).
 
 | Variable | What it is |
 |---|---|
-| `AUTH_EMAIL` | The one account allowed in. |
-| `AUTH_PASSWORD` | Its password. Compared on the server, never sent to the browser. |
 | `AUTH_SECRET` | Signs the session cookie. `openssl rand -base64 32`. |
 | `TURSO_DATABASE_URL` | `turso db show <name> --url` |
 | `TURSO_AUTH_TOKEN` | `turso db tokens create <name>` |
@@ -111,22 +108,11 @@ Everything lives in Turso. There is no `localStorage`, no `sessionStorage` and n
 in-memory fallback: if the database cannot be reached the app says so rather than
 pretending to have saved.
 
-Three tables, created on first use:
-
-```sql
-folders    (id, name, position, created_at)
-folder_parents (folder_id, parent_id)
-templates  (id, name, folder_id, position, updated_at, data)
-workspace  (id = 1, active_id)
-```
-
-A folder and a template are real rows, so they can be counted, inspected and deleted from
-the Turso shell. Only `templates.data` is JSON, because the CV document is a free form tree
-the database has no reason to understand. `position` carries array order, which is document
-order in the app.
-
-There is exactly one workspace, because there is one set of `AUTH_` credentials. Adding a
-second user means a user column on all three tables and a `WHERE` on every query.
+Accounts and sign-in sessions are stored in `users` and `user_sessions`.
+The active CV library uses `user_folders`, `user_folder_parents`, `user_templates`,
+and `user_workspace`. Each library row belongs to an account. Composite keys keep
+folder links and selected CVs within that account. The first administrator setup
+copies the original single-account tables into the new library.
 
 ### Nothing loads a CV you are not looking at
 
@@ -150,7 +136,7 @@ so duplicating a CV you have never opened downloads nothing and uploads nothing.
 
 The load path has one rule: **never seed a fresh workspace because the load failed.** Seeding
 on error would show an empty builder, and the first save would then write that emptiness over
-real data. Only a genuine empty result from the server seeds the example CV. A network error,
+real data. Only a genuine empty result from the server creates a blank CV. A network error,
 a 500, a Turso outage: all of them stop at a retry screen with no editor behind it, so there
 is nothing to accidentally save over what is still sitting in the database.
 
@@ -159,46 +145,17 @@ could not read.
 
 ## Authentication
 
-One account, from `AUTH_EMAIL` and `AUTH_PASSWORD`, compared on the server in
-`api/login.js`. Both comparisons are constant time and both always run: `&&` would short
-circuit on a wrong email and make a wrong password measurably faster, which leaks which
-half was right.
+The login endpoint verifies a salted scrypt hash from Turso. Passwords are never
+stored in plaintext. Sign-in attempts are limited by account email and client.
 
-The session is a cookie holding `<payload>.<hmac>`, where the payload is an email and an
-expiry and the HMAC is keyed on `AUTH_SECRET`. The payload is readable by anyone holding the
-cookie, which is fine, it carries nothing secret. What it cannot be is forged. The cookie is
-`HttpOnly`, `SameSite=Lax`, `Path=/` and `Max-Age=604800`, seven days. `Secure` is set from
-the request scheme rather than `NODE_ENV`, so it is on for any https deployment and off on
-`vercel dev`, where a Secure cookie over plain http would simply be dropped.
+The session cookie holds account and session IDs, an expiry, and a signature keyed
+by `AUTH_SECRET`. The middleware can verify that signature at the edge. API routes
+also check the session and current account role in Turso. Sign-out revokes the
+database session. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS.
 
-Nothing authentication related is in `localStorage`. `HttpOnly` means JavaScript cannot read
-the cookie at all, which is the property that makes an XSS bug unable to steal the session.
-
-`api/_lib/session.js` is written against Web Crypto with no Node built-ins, so the same code
-verifies a session in the Node runtime the API routes use and in the Edge runtime middleware
-uses. One implementation, one thing to get right.
-
-### Three layers, each sufficient alone
-
-| Layer | Stops |
-|---|---|
-| `middleware.js` | An unauthenticated browser ever receiving the app shell for `/`. |
-| `requireSession` in `api/workspace.js` | Any CV data being read or written without a session. |
-| The gate in `App.jsx` | A session that expires while the tab is already open. |
-
-The middle one is the load bearing layer. The shell is only markup; every byte of CV data
-enters and leaves through `/api/workspace`, and that route answers nobody without a valid
-cookie. Middleware is a courtesy so the login screen appears without a flash of the app, and
-the client gate handles the case neither of the others can see.
-
-A 401 arriving mid session anywhere in the app calls `onSignOut`, so an expired cookie lands
-you on the login screen rather than on a builder whose saves silently fail.
-
-### Signing out
-
-The Logout button in the header clears the cookie server side. If the current template has
-unsaved changes it says so and asks first, because signing out with unsaved work is a real
-way to lose it.
+The server authorizes every library operation from the authenticated account.
+Administrators can list and create accounts through `/api/users`. They use the
+same CV ownership rules as regular users.
 
 ## How the PDF is produced
 

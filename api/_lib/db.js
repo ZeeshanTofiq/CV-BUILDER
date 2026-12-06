@@ -10,11 +10,8 @@ import { createClient } from "@libsql/client";
    free form tree the database has no reason to understand.
 
    This lets startup load only the selected CV. Folder browsing reads the names
-   and metadata in one location without touching the document column.
-
-   There is one workspace, because there is one set of AUTH_ credentials. If
-   this ever grows a second user, every table needs a user column and every
-   query below needs a WHERE. */
+   and metadata in one location without touching the document column. Rows in the active tables are keyed by account.
+   The original tables are retained as the source of the one-time migration. */
 
 let client = null;
 let schemaReady = null;
@@ -53,6 +50,64 @@ const SCHEMA = [
    )`,
   `CREATE INDEX IF NOT EXISTS idx_folder_parents_parent ON folder_parents(parent_id)`,
   `CREATE INDEX IF NOT EXISTS idx_templates_folder ON templates(folder_id)`,
+  `CREATE TABLE IF NOT EXISTS users (
+     id TEXT PRIMARY KEY,
+     email TEXT NOT NULL UNIQUE,
+     password_hash TEXT NOT NULL,
+     role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+     created_at INTEGER NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS user_profiles (
+     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+     name TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS user_sessions (
+     id TEXT PRIMARY KEY,
+     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     expires_at INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_sessions_expiry ON user_sessions(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS login_limits (
+     key TEXT PRIMARY KEY,
+     expires_at INTEGER NOT NULL,
+     attempts INTEGER NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_login_limits_expiry ON login_limits(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS user_folders (
+     user_id TEXT NOT NULL REFERENCES users(id),
+     id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (user_id, id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS user_folder_parents (
+     user_id TEXT NOT NULL,
+     folder_id TEXT NOT NULL,
+     parent_id TEXT NOT NULL,
+     PRIMARY KEY (user_id, folder_id),
+     FOREIGN KEY (user_id, folder_id) REFERENCES user_folders(user_id, id) ON DELETE CASCADE,
+     FOREIGN KEY (user_id, parent_id) REFERENCES user_folders(user_id, id) ON DELETE CASCADE
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_folder_parent ON user_folder_parents(user_id, parent_id)`,
+  `CREATE TABLE IF NOT EXISTS user_templates (
+     user_id TEXT NOT NULL REFERENCES users(id),
+     id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     folder_id TEXT,
+     position INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     data TEXT NOT NULL,
+     PRIMARY KEY (user_id, id),
+     FOREIGN KEY (user_id, folder_id) REFERENCES user_folders(user_id, id)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_templates_folder ON user_templates(user_id, folder_id, position)`,
+  `CREATE TABLE IF NOT EXISTS user_workspace (
+     user_id TEXT PRIMARY KEY REFERENCES users(id),
+     active_id TEXT,
+     FOREIGN KEY (user_id, active_id) REFERENCES user_templates(user_id, id)
+   )`,
 ];
 
 /* Cached per warm lambda, and the cache is dropped on failure so a cold start
@@ -64,6 +119,158 @@ export function ensureSchema() {
       .catch((e) => { schemaReady = null; throw e; });
   }
   return schemaReady;
+}
+
+export async function provisionFirstAdmin({ id, email, passwordHash }) {
+  await ensureSchema();
+  const tx = await db().transaction("write");
+  try {
+    const existing = await tx.execute("SELECT email, role FROM users ORDER BY created_at LIMIT 1");
+    if (existing.rows.length) {
+      const first = existing.rows[0];
+      if (first.email !== email || first.role !== "admin") throw new Error("This database already has accounts.");
+      return false;
+    }
+
+    await tx.batch([
+      {
+        sql: "INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?, ?, ?, 'admin', ?)",
+        args: [id, email, passwordHash, Date.now()],
+      },
+      {
+        sql: `INSERT INTO user_folders (user_id, id, name, position, created_at)
+              SELECT ?, id, name, position, created_at FROM folders`,
+        args: [id],
+      },
+      {
+        sql: `INSERT INTO user_folder_parents (user_id, folder_id, parent_id)
+              SELECT ?, p.folder_id, p.parent_id FROM folder_parents p
+              JOIN folders child ON child.id = p.folder_id JOIN folders parent ON parent.id = p.parent_id`,
+        args: [id],
+      },
+      {
+        sql: `INSERT INTO user_templates (user_id, id, name, folder_id, position, updated_at, data)
+              SELECT ?, t.id, t.name, f.id, t.position, t.updated_at, t.data
+              FROM templates t LEFT JOIN folders f ON f.id = t.folder_id`,
+        args: [id],
+      },
+      {
+        sql: `INSERT INTO user_workspace (user_id, active_id)
+              SELECT ?, t.id FROM workspace w LEFT JOIN templates t ON t.id = w.active_id WHERE w.id = 1`,
+        args: [id],
+      },
+    ]);
+    await tx.commit();
+    return true;
+  } finally {
+    if (!tx.closed) await tx.rollback();
+  }
+}
+
+export async function findLogin(email) {
+  await ensureSchema();
+  const result = await db().execute({
+    sql: "SELECT id, email, role, password_hash FROM users WHERE email = ?",
+    args: [email],
+  });
+  return result.rows[0] ?? null;
+}
+
+export async function recordLoginAttempt(keys) {
+  await ensureSchema();
+  const now = Date.now();
+  const expires = now + 15 * 60 * 1000;
+  const [, ...results] = await db().batch([
+    { sql: "DELETE FROM login_limits WHERE expires_at <= ?", args: [now] },
+    ...keys.map((key) => ({
+      sql: `INSERT INTO login_limits (key, expires_at, attempts) VALUES (?, ?, 1)
+            ON CONFLICT(key) DO UPDATE SET attempts = attempts + 1 RETURNING attempts`,
+      args: [key, expires],
+    })),
+  ], "write");
+  return Number(results[0].rows[0].attempts) <= 15 && Number(results[1].rows[0].attempts) <= 120;
+}
+
+export async function createSession(userId, sessionId, expiresAt, verifiedHash) {
+  await ensureSchema();
+  // A reset can land while the old password is being verified.
+  const [, inserted] = await db().batch([
+    { sql: "DELETE FROM user_sessions WHERE expires_at <= ?", args: [Date.now()] },
+    {
+      sql: `INSERT INTO user_sessions (id, user_id, expires_at)
+            SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ?`,
+      args: [sessionId, expiresAt, userId, verifiedHash],
+    },
+  ], "write");
+  return Boolean(inserted.rowsAffected);
+}
+
+export async function findSessionUser(userId, sessionId) {
+  await ensureSchema();
+  const result = await db().execute({
+    sql: `SELECT u.id, u.email, u.role FROM user_sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?`,
+    args: [sessionId, userId, Date.now()],
+  });
+  return result.rows[0] ?? null;
+}
+
+export async function deleteSession(userId, sessionId) {
+  await ensureSchema();
+  await db().execute({ sql: "DELETE FROM user_sessions WHERE user_id = ? AND id = ?", args: [userId, sessionId] });
+}
+
+export async function listUsers(adminId) {
+  await ensureSchema();
+  const result = await db().execute({
+    sql: `SELECT u.id, u.email, u.role, u.created_at AS createdAt, p.name
+          FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id
+          WHERE EXISTS (SELECT 1 FROM users WHERE id = ? AND role = 'admin')
+          ORDER BY u.created_at, u.email`,
+    args: [adminId],
+  });
+  return result.rows;
+}
+
+export async function addUser(adminId, adminSessionId, { id, name, email, passwordHash, role }) {
+  await ensureSchema();
+  const [result] = await db().batch([
+    {
+      sql: `INSERT INTO users (id, email, password_hash, role, created_at)
+            SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+              SELECT 1 FROM user_sessions s JOIN users admin ON admin.id = s.user_id
+              WHERE s.id = ? AND admin.id = ? AND admin.role = 'admin' AND s.expires_at > ?
+            )
+            ON CONFLICT(email) DO NOTHING RETURNING id, email, role, created_at AS createdAt`,
+      args: [id, email, passwordHash, role, Date.now(), adminSessionId, adminId, Date.now()],
+    },
+    {
+      sql: `INSERT INTO user_profiles (user_id, name)
+            SELECT id, ? FROM users WHERE id = ? AND ? IS NOT NULL`,
+      args: [name, id, name],
+    },
+  ], "write");
+  return result.rows[0] ? { ...result.rows[0], name } : null;
+}
+
+export async function resetUserPassword(adminId, adminSessionId, userId, passwordHash) {
+  await ensureSchema();
+  const tx = await db().transaction("write");
+  try {
+    const updated = await tx.execute({
+      sql: `UPDATE users SET password_hash = ? WHERE id = ? AND EXISTS (
+              SELECT 1 FROM user_sessions s JOIN users admin ON admin.id = s.user_id
+              WHERE s.id = ? AND admin.id = ? AND admin.role = 'admin' AND s.expires_at > ?
+            )`,
+      args: [passwordHash, userId, adminSessionId, adminId, Date.now()],
+    });
+    if (!updated.rowsAffected) return false;
+    await tx.execute({ sql: "DELETE FROM user_sessions WHERE user_id = ?", args: [userId] });
+    await tx.commit();
+    return true;
+  } finally {
+    if (!tx.closed) await tx.rollback();
+  }
 }
 
 const parse = (raw) => {
@@ -85,15 +292,21 @@ const metaOf = (r) => ({
    nothing it needs to render a document. Deliberately free of `data`: this is
    the request the app makes on every load, and it must not grow with the size
    of the CVs. */
-export async function loadIndex() {
+export async function loadIndex(userId) {
   await ensureSchema();
-  const c = db();
-  const [folders, templates, ws] = await Promise.all([
-    c.execute("SELECT f.id, f.name, f.created_at, p.parent_id FROM folders f LEFT JOIN folder_parents p ON p.folder_id = f.id ORDER BY f.position, f.created_at"),
-    c.execute("SELECT id, name, folder_id, updated_at FROM templates ORDER BY position, updated_at"),
-    c.execute("SELECT active_id FROM workspace WHERE id = 1"),
-  ]);
-
+  const [folders, templates, ws] = await db().batch([
+    {
+      sql: `SELECT f.id, f.name, f.created_at, p.parent_id FROM user_folders f
+            LEFT JOIN user_folder_parents p ON p.user_id = f.user_id AND p.folder_id = f.id
+            WHERE f.user_id = ? ORDER BY f.position, f.created_at`,
+      args: [userId],
+    },
+    {
+      sql: "SELECT id, name, folder_id, updated_at FROM user_templates WHERE user_id = ? ORDER BY position, updated_at",
+      args: [userId],
+    },
+    { sql: "SELECT active_id FROM user_workspace WHERE user_id = ?", args: [userId] },
+  ], "read");
   return {
     activeId: ws.rows[0]?.active_id ?? null,
     folders: folders.rows.map(folderOf),
@@ -101,69 +314,72 @@ export async function loadIndex() {
   };
 }
 
-/* The editor bootstraps from a single row, with a fallback for a stale pointer. */
-export async function loadCurrent() {
+const documentOf = (row) => {
+  if (!row) return null;
+  const data = parse(row.data);
+  return data === null ? null : { ...metaOf(row), folderName: row.folder_name ?? null, data };
+};
+
+const folderOf = (row) => ({
+  id: row.id,
+  name: row.name,
+  parentId: row.parent_id ?? null,
+  createdAt: Number(row.created_at),
+});
+
+export async function loadCurrent(userId) {
   await ensureSchema();
-  const result = await db().execute(
-    `SELECT t.id, t.name, t.folder_id, t.updated_at, t.data, f.name AS folder_name
-     FROM templates t LEFT JOIN folders f ON f.id = t.folder_id
-     WHERE t.id = COALESCE(
-       (SELECT selected.id FROM workspace w JOIN templates selected ON selected.id = w.active_id WHERE w.id = 1),
-       (SELECT id FROM templates ORDER BY position, updated_at LIMIT 1)
-     )`,
-  );
+  const result = await db().execute({
+    sql: `SELECT t.id, t.name, t.folder_id, t.updated_at, t.data, f.name AS folder_name
+          FROM user_templates t LEFT JOIN user_folders f ON f.user_id = t.user_id AND f.id = t.folder_id
+          WHERE t.user_id = ?1 AND t.id = COALESCE(
+            (SELECT active_id FROM user_workspace WHERE user_id = ?1),
+            (SELECT id FROM user_templates WHERE user_id = ?1 ORDER BY position, updated_at LIMIT 1)
+          )`,
+    args: [userId],
+  });
   const row = result.rows[0];
   return { active: documentOf(row), activeId: row?.id ?? null };
 }
 
-const folderOf = (r) => ({
-  id: r.id,
-  name: r.name,
-  parentId: r.parent_id ?? null,
-  createdAt: Number(r.created_at),
-});
-
-export async function loadFolder(folderId) {
+export async function loadFolder(userId, folderId) {
   await ensureSchema();
-  const c = db();
-  const [parent, folders, templates] = await c.batch([
-    { sql: "SELECT id, name FROM folders WHERE id = ?", args: [folderId] },
+  const [parent, folders, templates] = await db().batch([
+    { sql: "SELECT id FROM user_folders WHERE user_id = ? AND id = ?", args: [userId, folderId] },
     {
-      sql: `SELECT f.id, f.name, f.created_at, p.parent_id
-            FROM folders f LEFT JOIN folder_parents p ON p.folder_id = f.id
-            WHERE p.parent_id IS ? ORDER BY f.position, f.created_at`,
-      args: [folderId],
+      sql: `SELECT f.id, f.name, f.created_at, p.parent_id FROM user_folders f
+            LEFT JOIN user_folder_parents p ON p.user_id = f.user_id AND p.folder_id = f.id
+            WHERE f.user_id = ? AND p.parent_id IS ? ORDER BY f.position, f.created_at`,
+      args: [userId, folderId],
     },
     {
-      sql: `SELECT id, name, folder_id, updated_at FROM templates
-            WHERE folder_id IS ? OR (? IS NULL AND folder_id NOT IN (SELECT id FROM folders))
-            ORDER BY position, updated_at`,
-      args: [folderId, folderId],
+      sql: `SELECT id, name, folder_id, updated_at FROM user_templates
+            WHERE user_id = ? AND folder_id IS ? ORDER BY position, updated_at`,
+      args: [userId, folderId],
     },
   ], "read");
   if (folderId !== null && !parent.rows.length) return null;
   return { folders: folders.rows.map(folderOf), templates: templates.rows.map(metaOf) };
 }
 
-/* Resolve only the ancestors required to locate matching items. */
-export async function searchLibrary(term) {
+export async function searchLibrary(userId, term) {
   await ensureSchema();
   const result = await db().execute({
     sql: `WITH RECURSIVE
             matching_folders AS (
-              SELECT f.id, f.name, f.created_at, p.parent_id
-              FROM folders f LEFT JOIN folder_parents p ON p.folder_id = f.id
-              WHERE instr(lower(f.name), lower(?)) > 0
+              SELECT f.id, f.name, f.created_at, p.parent_id FROM user_folders f
+              LEFT JOIN user_folder_parents p ON p.user_id = f.user_id AND p.folder_id = f.id
+              WHERE f.user_id = ?1 AND instr(lower(f.name), lower(?2)) > 0
             ),
             matching_cvs AS (
-              SELECT t.id, t.name, f.id AS folder_id, t.updated_at
-              FROM templates t LEFT JOIN folders f ON f.id = t.folder_id
-              WHERE instr(lower(t.name), lower(?)) > 0
+              SELECT id, name, folder_id, updated_at FROM user_templates
+              WHERE user_id = ?1 AND instr(lower(name), lower(?2)) > 0
             ),
             ancestors(id) AS (
               SELECT parent_id FROM matching_folders WHERE parent_id IS NOT NULL
               UNION SELECT folder_id FROM matching_cvs WHERE folder_id IS NOT NULL
-              UNION SELECT p.parent_id FROM folder_parents p JOIN ancestors a ON p.folder_id = a.id
+              UNION SELECT p.parent_id FROM user_folder_parents p JOIN ancestors a ON p.folder_id = a.id
+                WHERE p.user_id = ?1
             )
           SELECT 'folder' AS kind, id, name, parent_id, created_at, NULL AS folder_id, NULL AS updated_at
           FROM matching_folders
@@ -171,11 +387,10 @@ export async function searchLibrary(term) {
           SELECT 'cv', id, name, NULL, NULL, folder_id, updated_at FROM matching_cvs
           UNION ALL
           SELECT 'ancestor', f.id, f.name, p.parent_id, f.created_at, NULL, NULL
-          FROM ancestors a JOIN folders f ON f.id = a.id
-          LEFT JOIN folder_parents p ON p.folder_id = f.id`,
-    args: [term, term],
+          FROM ancestors a JOIN user_folders f ON f.user_id = ?1 AND f.id = a.id
+          LEFT JOIN user_folder_parents p ON p.user_id = f.user_id AND p.folder_id = f.id`,
+    args: [userId, term],
   });
-
   const matches = { folders: [], templates: [], ancestors: [] };
   for (const row of result.rows) {
     if (row.kind === "cv") matches.templates.push(metaOf(row));
@@ -185,22 +400,22 @@ export async function searchLibrary(term) {
   return matches;
 }
 
-export async function updateLibrary({ action, id, name, folderId = null }) {
+export async function updateLibrary(userId, { action, id, name, folderId = null }) {
   await ensureSchema();
   const c = db();
   if (action === "create-folder") {
     const [created] = await c.batch([
       {
-        sql: `INSERT INTO folders (id, name, position, created_at)
-              SELECT ?, ?, COALESCE(MAX(position), -1) + 1, ? FROM folders
-              HAVING ? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?)
-              ON CONFLICT(id) DO NOTHING`,
-        args: [id, name, Date.now(), folderId, folderId],
+        sql: `INSERT INTO user_folders (user_id, id, name, position, created_at)
+              SELECT ?1, ?2, ?3, COALESCE(MAX(position), -1) + 1, ?4 FROM user_folders WHERE user_id = ?1
+              HAVING ?5 IS NULL OR EXISTS (SELECT 1 FROM user_folders WHERE user_id = ?1 AND id = ?5)
+              ON CONFLICT(user_id, id) DO NOTHING`,
+        args: [userId, id, name, Date.now(), folderId],
       },
       {
-        sql: `INSERT INTO folder_parents (folder_id, parent_id)
-              SELECT ?, ? WHERE ? IS NOT NULL AND changes() = 1`,
-        args: [id, folderId, folderId],
+        sql: `INSERT INTO user_folder_parents (user_id, folder_id, parent_id)
+              SELECT ?1, ?2, ?3 WHERE ?3 IS NOT NULL AND changes() = 1`,
+        args: [userId, id, folderId],
       },
     ], "write");
     return Boolean(created.rowsAffected);
@@ -209,27 +424,31 @@ export async function updateLibrary({ action, id, name, folderId = null }) {
   if (action === "delete-folder") {
     const results = await c.batch([
       {
-        sql: `UPDATE templates SET folder_id = (SELECT parent_id FROM folder_parents WHERE folder_id = ?)
-              WHERE folder_id = ? AND EXISTS (SELECT 1 FROM folders WHERE id = ?)`,
-        args: [id, id, id],
+        sql: `UPDATE user_templates
+              SET folder_id = (SELECT parent_id FROM user_folder_parents WHERE user_id = ?1 AND folder_id = ?2)
+              WHERE user_id = ?1 AND folder_id = ?2`,
+        args: [userId, id],
       },
       {
-        sql: `UPDATE folder_parents SET parent_id = (SELECT parent_id FROM folder_parents WHERE folder_id = ?)
-              WHERE parent_id = ? AND EXISTS (SELECT 1 FROM folder_parents WHERE folder_id = ?)`,
-        args: [id, id, id],
+        sql: `UPDATE user_folder_parents
+              SET parent_id = (SELECT parent_id FROM user_folder_parents WHERE user_id = ?1 AND folder_id = ?2)
+              WHERE user_id = ?1 AND parent_id = ?2
+                AND EXISTS (SELECT 1 FROM user_folder_parents WHERE user_id = ?1 AND folder_id = ?2)`,
+        args: [userId, id],
       },
-      { sql: "DELETE FROM folder_parents WHERE folder_id = ? OR parent_id = ?", args: [id, id] },
-      { sql: "DELETE FROM folders WHERE id = ?", args: [id] },
+      { sql: "DELETE FROM user_folder_parents WHERE user_id = ?1 AND (folder_id = ?2 OR parent_id = ?2)", args: [userId, id] },
+      { sql: "DELETE FROM user_folders WHERE user_id = ? AND id = ?", args: [userId, id] },
     ], "write");
     return Boolean(results.at(-1).rowsAffected);
   }
 
   const statements = {
-    "rename-folder": { sql: "UPDATE folders SET name = ? WHERE id = ?", args: [name, id] },
-    "rename-cv": { sql: "UPDATE templates SET name = ? WHERE id = ?", args: [name, id] },
+    "rename-folder": { sql: "UPDATE user_folders SET name = ? WHERE user_id = ? AND id = ?", args: [name, userId, id] },
+    "rename-cv": { sql: "UPDATE user_templates SET name = ? WHERE user_id = ? AND id = ?", args: [name, userId, id] },
     "move-cv": {
-      sql: "UPDATE templates SET folder_id = ? WHERE id = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?))",
-      args: [folderId, id, folderId, folderId],
+      sql: `UPDATE user_templates SET folder_id = ?1 WHERE user_id = ?2 AND id = ?3
+            AND (?1 IS NULL OR EXISTS (SELECT 1 FROM user_folders WHERE user_id = ?2 AND id = ?1))`,
+      args: [folderId, userId, id],
     },
   };
   return Boolean((await c.execute(statements[action])).rowsAffected);
@@ -249,165 +468,119 @@ export function validateLibraryChange(body) {
   return null;
 }
 
-const documentOf = (row) => {
-  if (!row) return null;
-  const data = parse(row.data);
-  if (data === null) return null;
-  return { ...metaOf(row), folderName: row.folder_name ?? null, data };
-};
-
-/* A row with unreadable JSON is treated as a missing document. */
-export async function loadTemplate(id) {
+export async function loadTemplate(userId, id) {
   await ensureSchema();
-  const r = await db().execute({
+  const result = await db().execute({
     sql: `SELECT t.id, t.name, t.folder_id, t.updated_at, t.data, f.name AS folder_name
-          FROM templates t LEFT JOIN folders f ON f.id = t.folder_id WHERE t.id = ?`,
-    args: [id],
+          FROM user_templates t LEFT JOIN user_folders f ON f.user_id = t.user_id AND f.id = t.folder_id
+          WHERE t.user_id = ? AND t.id = ?`,
+    args: [userId, id],
   });
-  return documentOf(r.rows[0]);
+  return documentOf(result.rows[0]);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Writing: one template at a time                                    */
-/* ------------------------------------------------------------------ */
+const activeStatement = (userId, id) => ({
+  sql: `INSERT INTO user_workspace (user_id, active_id)
+        SELECT ?1, ?2 WHERE ?2 IS NULL OR EXISTS (SELECT 1 FROM user_templates WHERE user_id = ?1 AND id = ?2)
+        ON CONFLICT(user_id) DO UPDATE SET active_id = excluded.active_id`,
+  args: [userId, id ?? null],
+});
 
-const nextPosition = async (c) => {
-  const r = await c.execute("SELECT COALESCE(MAX(position), -1) + 1 AS next FROM templates");
-  return Number(r.rows[0]?.next ?? 0);
-};
-
-export async function createTemplate({ id, name, folderId, data }) {
+export async function createTemplate(userId, { id, name, folderId, data, makeActive }) {
   await ensureSchema();
-  const c = db();
   const now = Date.now();
-  const result = await c.execute({
-    sql: `INSERT INTO templates (id, name, folder_id, position, updated_at, data)
-          SELECT ?, COALESCE(?, 'CV ' || (COUNT(*) + 1)),
-                 (SELECT id FROM folders WHERE id = ?),
-                 COALESCE(MAX(position), -1) + 1, ?, ?
-          FROM templates RETURNING name, folder_id`,
-    args: [id, name, folderId ?? null, now, JSON.stringify(data)],
-  });
-  const row = result.rows[0];
-  return { id, name: row.name, folderId: row.folder_id ?? null, updatedAt: now };
+  const [result] = await db().batch([
+    {
+      sql: `INSERT INTO user_templates (user_id, id, name, folder_id, position, updated_at, data)
+            SELECT ?1, ?2, COALESCE(?3, 'CV ' || (COUNT(*) + 1)),
+                   (SELECT id FROM user_folders WHERE user_id = ?1 AND id = ?4),
+                   COALESCE(MAX(position), -1) + 1, ?5, ?6
+            FROM user_templates WHERE user_id = ?1 RETURNING name, folder_id`,
+      args: [userId, id, name, folderId ?? null, now, JSON.stringify(data)],
+    },
+    ...(makeActive ? [activeStatement(userId, id)] : []),
+  ], "write");
+  return { id, name: result.rows[0].name, folderId: result.rows[0].folder_id ?? null, updatedAt: now };
 }
 
-/* The document never leaves the database. Duplicating a CV you have not opened
-   used to mean downloading it and posting it straight back; SELECT into INSERT
-   keeps the whole copy server side. */
-export async function copyTemplate({ fromId, id, name }) {
+export async function copyTemplate(userId, { fromId, id, name, makeActive }) {
   await ensureSchema();
-  const c = db();
   const now = Date.now();
-  const r = await c.execute({
-    sql: `INSERT INTO templates (id, name, folder_id, position, updated_at, data)
-          SELECT ?, ?, folder_id, ?, ?, data FROM templates WHERE id = ?`,
-    args: [id, name, await nextPosition(c), now, fromId],
-  });
-  if (!r.rowsAffected) return null;
-
-  const back = await c.execute({ sql: "SELECT folder_id FROM templates WHERE id = ?", args: [id] });
-  return { id, name, folderId: back.rows[0]?.folder_id ?? null, updatedAt: now };
+  const [result] = await db().batch([
+    {
+      sql: `INSERT INTO user_templates (user_id, id, name, folder_id, position, updated_at, data)
+            SELECT ?1, ?2, ?3, folder_id,
+                   (SELECT COALESCE(MAX(position), -1) + 1 FROM user_templates WHERE user_id = ?1),
+                   ?4, data FROM user_templates WHERE user_id = ?1 AND id = ?5 RETURNING folder_id`,
+      args: [userId, id, name, now, fromId],
+    },
+    ...(makeActive ? [activeStatement(userId, id)] : []),
+  ], "write");
+  return result.rows.length ? { id, name, folderId: result.rows[0].folder_id ?? null, updatedAt: now } : null;
 }
 
-/* Saves the open CV. Returns the new updatedAt, or null if the row is gone —
-   deleted in another tab, say — so the caller can say so instead of silently
-   writing nothing. */
-export async function saveTemplate(id, { name, folderId, data }) {
+export async function saveTemplate(userId, id, { name, folderId, data }) {
   await ensureSchema();
   const now = Date.now();
   const sets = ["updated_at = ?", "data = ?"];
   const args = [now, JSON.stringify(data)];
   if (name !== undefined) { sets.push("name = ?"); args.push(name); }
-  if (folderId !== undefined) { sets.push("folder_id = ?"); args.push(folderId ?? null); }
-  args.push(id);
-
-  const r = await db().execute({ sql: `UPDATE templates SET ${sets.join(", ")} WHERE id = ?`, args });
-  return r.rowsAffected ? now : null;
-}
-
-export async function setActive(id) {
-  await ensureSchema();
-  await db().execute({
-    sql: `INSERT INTO workspace (id, active_id) VALUES (1, ?)
-          ON CONFLICT(id) DO UPDATE SET active_id = excluded.active_id`,
-    args: [id ?? null],
+  if (folderId !== undefined) {
+    sets.push("folder_id = (SELECT id FROM user_folders WHERE user_id = ? AND id = ?)");
+    args.push(userId, folderId);
+  }
+  const result = await db().execute({
+    sql: `UPDATE user_templates SET ${sets.join(", ")} WHERE user_id = ? AND id = ?`,
+    args: [...args, userId, id],
   });
+  return result.rowsAffected ? now : null;
 }
 
-export async function deleteTemplate(id) {
+export async function deleteTemplate(userId, id) {
   await ensureSchema();
-  const [deleted] = await db().batch([
-    { sql: "DELETE FROM templates WHERE id = ?", args: [id] },
-    { sql: "UPDATE workspace SET active_id = NULL WHERE id = 1 AND active_id = ?", args: [id] },
+  const [, deleted] = await db().batch([
+    { sql: "UPDATE user_workspace SET active_id = NULL WHERE user_id = ? AND active_id = ?", args: [userId, id] },
+    { sql: "DELETE FROM user_templates WHERE user_id = ? AND id = ?", args: [userId, id] },
   ], "write");
   return Boolean(deleted.rowsAffected);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Writing: structure                                                 */
-/* ------------------------------------------------------------------ */
-
-/* Folders, CV names, which folder each CV sits in, the order of both, and the
-   active id. Everything except the documents.
-
-   Templates here are updated, never inserted and never deleted. The client
-   that calls this is holding metadata only, so a row this created would be a
-   CV with no document, and a row this deleted would take a document the client
-   never had with it. Creation and deletion are their own endpoints, by id. */
-/* Both arrays are optional. Opening a CV only moves the active pointer, and
-   that is by far the most frequent write here, so it should not have to resend
-   the name and position of every folder and CV to say so. */
-export async function saveStructure({ activeId, templates, folders }) {
+/* Keep bulk legacy clients scoped to their own account as well. */
+export async function saveStructure(userId, { activeId, templates, folders }) {
   await ensureSchema();
-  const c = db();
-
-  const now = Date.now();
-  const stmts = [];
-
-  if (folders) {
-    const have = await c.execute("SELECT id FROM folders");
-    const keep = new Set(folders.map((f) => f.id));
-    for (const r of have.rows) {
-      if (!keep.has(r.id)) stmts.push({ sql: "DELETE FROM folders WHERE id = ?", args: [r.id] });
+  const tx = await db().transaction("write");
+  try {
+    const stmts = [];
+    if (folders) {
+      const existing = await tx.execute({ sql: "SELECT id FROM user_folders WHERE user_id = ?", args: [userId] });
+      const keep = new Set(folders.map((folder) => folder.id));
+      for (const { id } of existing.rows) {
+        if (keep.has(id)) continue;
+        stmts.push(
+          { sql: "UPDATE user_templates SET folder_id = NULL WHERE user_id = ? AND folder_id = ?", args: [userId, id] },
+          { sql: "DELETE FROM user_folder_parents WHERE user_id = ?1 AND (folder_id = ?2 OR parent_id = ?2)", args: [userId, id] },
+          { sql: "DELETE FROM user_folders WHERE user_id = ? AND id = ?", args: [userId, id] },
+        );
+      }
+      folders.forEach((folder, position) => stmts.push({
+        sql: `INSERT INTO user_folders (user_id, id, name, position, created_at) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, position = excluded.position`,
+        args: [userId, folder.id, folder.name, position, Number(folder.createdAt) || Date.now()],
+      }));
     }
+    (templates ?? []).forEach((template, position) => stmts.push({
+      sql: `UPDATE user_templates SET name = ?, folder_id = (SELECT id FROM user_folders WHERE user_id = ? AND id = ?),
+            position = ? WHERE user_id = ? AND id = ?`,
+      args: [template.name, userId, template.folderId ?? null, position, userId, template.id],
+    }));
+    if (activeId !== undefined) stmts.push(activeStatement(userId, activeId));
+    if (stmts.length) await tx.batch(stmts);
+    await tx.commit();
+  } finally {
+    if (!tx.closed) await tx.rollback();
   }
-
-  (folders ?? []).forEach((f, i) => stmts.push({
-    sql: `INSERT INTO folders (id, name, position, created_at) VALUES (?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position`,
-    args: [f.id, f.name, i, Number(f.createdAt) || now],
-  }));
-
-  (templates ?? []).forEach((t, i) => stmts.push({
-    sql: "UPDATE templates SET name = ?, folder_id = ?, position = ? WHERE id = ?",
-    args: [t.name, t.folderId ?? null, i, t.id],
-  }));
-
-  // A folder deleted in the same batch would leave a dangling folder_id, so
-  // clear anything that no longer points at a real folder. The client tolerates
-  // it too, but the database should not carry the lie.
-  if (folders) {
-    stmts.push({ sql: "DELETE FROM folder_parents WHERE folder_id NOT IN (SELECT id FROM folders) OR parent_id NOT IN (SELECT id FROM folders)" });
-    stmts.push({ sql: "UPDATE templates SET folder_id = NULL WHERE folder_id IS NOT NULL AND folder_id NOT IN (SELECT id FROM folders)" });
-  }
-
-  stmts.push({
-    sql: `INSERT INTO workspace (id, active_id) VALUES (1, ?)
-          ON CONFLICT(id) DO UPDATE SET active_id = excluded.active_id`,
-    args: [activeId ?? null],
-  });
-
-  await c.batch(stmts, "write");
 }
 
-/* ------------------------------------------------------------------ */
-/*  Validation                                                         */
-/* ------------------------------------------------------------------ */
-
-/* Structural only. The CV document itself is validated by validateCV on the
-   client and normalised by normalizeCV on the way back in, so these just keep
-   anything that is not shaped like a workspace out of the tables. */
 export function validateStructure(body) {
   if (!body || typeof body !== "object") return "Body must be a JSON object.";
   if (body.templates !== undefined && !Array.isArray(body.templates)) return "templates must be an array.";

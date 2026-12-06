@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback, useId } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   Plus, Trash2, ChevronUp, ChevronDown, ChevronRight, Download, Upload,
-  Save, Copy, Pencil, X, AlertTriangle, Info, Printer, FileJson, FileText,
+  Save, Copy, Pencil, AlertTriangle, Info, Printer, FileJson, FileText,
   RotateCcw, Check, Layers, Eye, Minus, Folder, FolderPlus, LogOut, LoaderCircle, PanelLeftClose, PanelLeftOpen,
-  ArrowLeft, FolderOpen, MoreVertical, Search, LayoutGrid, List, ListTree,
+  ArrowLeft, FolderOpen, MoreVertical, Search, LayoutGrid, List, ListTree, Users,
 } from "lucide-react";
+import { Area, Btn, Field, inputCls, Modal, Select, Text } from "./ui.jsx";
 import { useLibraryFolder, useLibrarySearch, useWorkspace, useWorkspaceActions } from "./queries.js";
 
 /* ------------------------------------------------------------------ */
@@ -696,61 +697,6 @@ function CVDocument({ data }) {
 /*  Small UI primitives                                                */
 /* ------------------------------------------------------------------ */
 
-const Btn = ({ variant = "ghost", size = "md", className = "", loading = false, disabled, children, ...rest }) => {
-  /* `hidden` and `inline-flex` are both display utilities, and CSS resolves
-     them by stylesheet order, not by the order they appear in the attribute.
-     Tailwind emits .inline-flex after .hidden, so a baked in inline-flex would
-     silently beat any `hidden md:inline-flex` a caller passes and the button
-     would never hide. Stand the base display down when the caller is managing
-     it. */
-  const managesDisplay = /(^|\s)hidden(\s|$)/.test(className);
-  const base = `${managesDisplay ? "" : "inline-flex"} items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed`;
-  const sizes = { sm: "text-xs px-2 py-1", md: "text-sm px-3 py-1.5", icon: "p-1.5" };
-  const styles = {
-    primary: "text-white",
-    solid: "bg-stone-900 text-white hover:bg-stone-700",
-    outline: "border border-stone-300 bg-white text-stone-700 hover:bg-stone-50",
-    ghost: "text-stone-600 hover:bg-stone-100 hover:text-stone-900",
-    danger: "text-white",
-  };
-  const inline =
-    variant === "primary" ? { background: C.accent } :
-    variant === "danger" ? { background: C.danger } : undefined;
-  return (
-    <button
-      {...rest}
-      disabled={disabled || loading}
-      aria-busy={loading || undefined}
-      // A loading button is disabled, but disabled:opacity-40 would wash the
-      // spinner out until it reads as broken rather than working. Inline style
-      // beats the class, so put the opacity back and say "wait", not "no".
-      style={{ ...inline, ...(loading ? { opacity: 1, cursor: "wait" } : null), ...(rest.style || {}) }}
-      className={`${base} ${sizes[size]} ${styles[variant] || styles.ghost} ${className}`}
-    >
-      {loading && <LoaderCircle size={size === "sm" ? 12 : 14} className="animate-spin shrink-0" />}
-      {/* display:contents keeps the flex gap and the label exactly where they
-          were, while the button's own icon steps aside for the spinner. The
-          button never changes width mid-save. */}
-      <span className={loading ? "contents [&>svg]:hidden" : "contents"}>{children}</span>
-    </button>
-  );
-};
-
-const Field = ({ label, hint, children }) => (
-  <label className="block mb-3">
-    <span className="block text-xs font-semibold tracking-wide text-stone-600 mb-1">{label}</span>
-    {children}
-    {hint && <span className="block text-[11px] text-stone-400 mt-1">{hint}</span>}
-  </label>
-);
-
-const inputCls =
-  "w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-stone-500 focus:ring-2 focus:ring-stone-200";
-
-const Text = (props) => <input type="text" {...props} className={inputCls} />;
-const Select = (props) => <select {...props} className={`${inputCls} cursor-pointer`} />;
-const Area = ({ rows = 3, ...props }) => <textarea rows={rows} {...props} className={`${inputCls} resize-y leading-relaxed`} />;
-
 function Accordion({ title, count, open, onToggle, children }) {
   return (
     <div className="border-b border-stone-200">
@@ -782,68 +728,6 @@ function ItemCard({ title, index, total, onUp, onDown, onDelete, children }) {
         <Btn size="icon" onClick={onDelete} aria-label="Delete" className="hover:text-red-700 hover:bg-red-50"><Trash2 size={14} /></Btn>
       </div>
       <div className="p-3 bg-white rounded-b-lg">{children}</div>
-    </div>
-  );
-}
-
-function Modal({ open, title, onClose, children, wide, full, scrollBody = true, inactive = false }) {
-  const titleId = useId();
-  const panelRef = useRef(null);
-  useEffect(() => {
-    const panel = panelRef.current;
-    if (open && !inactive && panel && !panel.contains(document.activeElement)) panel.focus();
-  }, [open, inactive]);
-
-  const trapTab = (event) => {
-    if (event.key !== "Tab") return;
-    const controls = [...panelRef.current.querySelectorAll(
-      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
-    )].filter((control) => control.getClientRects().length && !control.closest("[inert]"));
-    const first = controls[0];
-    const last = controls.at(-1);
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !controls.includes(active))) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && (active === last || !controls.includes(active))) {
-      event.preventDefault();
-      first?.focus();
-    }
-  };
-  useEffect(() => {
-    if (!open || inactive) return;
-    const h = (e) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [open, onClose, inactive]);
-  if (!open) return null;
-  return (
-    <div
-      className={`no-print fixed inset-0 z-50 flex ${full ? "" : "items-center justify-center p-4"}`}
-      style={{ background: "rgba(28,25,23,.45)" }}
-      onMouseDown={onClose}
-      inert={inactive}
-    >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        onKeyDown={trapTab}
-        onMouseDown={(e) => e.stopPropagation()}
-        className={`bg-white flex flex-col outline-none ${
-          full
-            ? "w-full h-full"
-            : `rounded-xl shadow-2xl w-full ${wide ? "max-w-3xl" : "max-w-md"} max-h-[85vh]`
-        }`}
-      >
-        <div className="flex items-center gap-3 px-5 py-3.5 border-b border-stone-200">
-          <h3 id={titleId} className="text-sm font-semibold text-stone-900 flex-1">{title}</h3>
-          <Btn size="icon" onClick={onClose} aria-label={`Close ${title}`}><X size={16} /></Btn>
-        </div>
-        <div className={`flex-1 min-h-0 ${scrollBody ? "overflow-y-auto px-5 py-4" : "flex flex-col"}`}>{children}</div>
-      </div>
     </div>
   );
 }
@@ -1261,7 +1145,7 @@ function LibraryRow({ item, isFolder, location, view, current, opening, onOpen, 
 }
 
 function TemplateBrowser({
-  activeId, opening, busy, onSignOut,
+  api, activeId, opening, busy, onSignOut,
   onOpen, onNewFolder, onRenameFolder, onDeleteFolder,
   onRenameTemplate, onDuplicate, onDelete, onMove, newCVItems, view, onViewChange,
 }) {
@@ -1297,8 +1181,8 @@ function TemplateBrowser({
     return () => clearTimeout(timer);
   }, [globalSearch, term]);
 
-  const folderQuery = useLibraryFolder(folderId, !globalSearch);
-  const searchQuery = useLibrarySearch(globalSearch && !waitingForSearch ? submittedTerm : "");
+  const folderQuery = useLibraryFolder(api, folderId, !globalSearch);
+  const searchQuery = useLibrarySearch(api, globalSearch && !waitingForSearch ? submittedTerm : "");
   const query = globalSearch ? searchQuery : folderQuery;
   const pending = waitingForSearch || query.isPending;
   const { folders = [], templates = [], ancestors = [] } = query.data ?? {};
@@ -1515,7 +1399,7 @@ function TemplateBrowser({
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
+export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOut = () => {} }) {
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
   const [activeTemplate, setActiveTemplate] = useState(null);
   const activeId = activeTemplate?.id;
@@ -1526,13 +1410,13 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
   // rather than the whole browser locking up behind one request.
   const [opening, setOpening] = useState(null);
 
-  const { data: ws, isError: currentFailed, isFetching: currentFetching, error: currentError, refetch: reloadCurrent } = useWorkspace();
+  const { data: ws, isError: currentFailed, isFetching: currentFetching, error: currentError, refetch: reloadCurrent } = useWorkspace(api);
   const {
     readTemplate, rememberTemplate, changeLibrary, saveStructure, saveDoc,
     createTemplate: createRemote,
     duplicateTemplate: duplicateRemote,
     deleteTemplate: deleteRemote,
-  } = useWorkspaceActions();
+  } = useWorkspaceActions(api);
   const ready = !!activeId;
   const [tab, setTab] = useState("manual");
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -1586,10 +1470,10 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
     if (!ws || currentFetching || currentFailed || bootedRef.current || bootError || unreadableCurrent) return;
     bootedRef.current = true;
 
-    const seed = normalizeCV(DEFAULT_DATA);
+    const seed = normalizeCV(EMPTY_DATA);
     const openingDocument = ws.active
       ? readTemplate(ws.active.id)
-      : createRemote({ name: "Full Stack Developer - Main CV", data: seed, makeActive: true })
+      : createRemote({ name: "Untitled CV", data: seed, makeActive: true })
         .then((meta) => ({ ...meta, data: seed }));
 
     openingDocument.then(showDocument).catch((error) => {
@@ -2085,6 +1969,13 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
 
         <div className="h-6 w-px bg-stone-200 mx-1 hidden lg:block" />
 
+        {onManageUsers && (
+          <Btn size="icon" variant="outline" className="shrink-0" aria-label="Manage users" title="Manage users"
+            onClick={onManageUsers}>
+            <Users size={15} />
+          </Btn>
+        )}
+
         <Btn
           size="icon"
           variant="outline"
@@ -2286,7 +2177,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       {/* ---------- Toast ---------- */}
       {toast && (
         <div
-          className="no-print fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm text-white shadow-lg"
+          className="no-print fixed bottom-16 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm text-white shadow-lg"
           style={{ background: toast.tone === "warn" ? "#92400E" : C.ink }}
         >
           {toast.tone === "warn" ? <AlertTriangle size={14} /> : <Check size={14} />} {toast.msg}
@@ -2296,6 +2187,7 @@ export default function CVBuilder({ authEmail = "", onSignOut = () => {} }) {
       {/* ---------- Templates modal ---------- */}
       <Modal open={showTemplates} title="Your CVs" onClose={closeLibrary} full scrollBody={false} inactive={!!(confirm || naming)}>
         <TemplateBrowser
+          api={api}
           onSignOut={onSignOut}
           activeId={activeId}
           opening={opening}

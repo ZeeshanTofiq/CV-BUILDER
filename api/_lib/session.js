@@ -8,7 +8,7 @@
    right.
 
    The cookie is `<payload>.<hmac>`. The payload is readable by anyone holding
-   the cookie, which is fine: it carries an email and an expiry, no secret. What
+   the cookie, which is fine: it carries account and session identifiers and an expiry. What
    it cannot be is forged, because the HMAC is keyed on AUTH_SECRET, which never
    leaves the server. */
 
@@ -35,20 +35,8 @@ const fromB64Url = (s) => {
 const hmacKey = (secret) =>
   crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 
-/* Constant time, so a wrong answer takes as long as a right one and cannot be
-   narrowed down one character at a time. Length is folded into the difference
-   rather than short circuiting on it. */
-export function safeEqual(a, b) {
-  const A = enc.encode(String(a ?? ""));
-  const B = enc.encode(String(b ?? ""));
-  let diff = A.length ^ B.length;
-  const n = Math.max(A.length, B.length);
-  for (let i = 0; i < n; i++) diff |= (A[i] ?? 0) ^ (B[i] ?? 0);
-  return diff === 0;
-}
-
-export async function signSession(email, secret, ttl = SESSION_TTL_SECONDS) {
-  const payload = toB64Url(enc.encode(JSON.stringify({ sub: email, exp: Date.now() + ttl * 1000 })));
+export async function signSession(userId, sessionId, expiresAt, secret) {
+  const payload = toB64Url(enc.encode(JSON.stringify({ sub: userId, sid: sessionId, exp: expiresAt })));
   const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(payload));
   return `${payload}.${toB64Url(sig)}`;
 }
@@ -65,7 +53,8 @@ export async function verifySession(token, secret) {
     const ok = await crypto.subtle.verify("HMAC", await hmacKey(secret), fromB64Url(sig), enc.encode(payload));
     if (!ok) return null;
     const claims = JSON.parse(dec.decode(fromB64Url(payload)));
-    if (typeof claims?.exp !== "number" || claims.exp <= Date.now()) return null;
+    if (typeof claims?.sub !== "string" || typeof claims.sid !== "string") return null;
+    if (typeof claims.exp !== "number" || claims.exp <= Date.now()) return null;
     return claims;
   } catch {
     return null;
@@ -77,7 +66,9 @@ export function readCookie(header, name = COOKIE_NAME) {
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
+    if (part.slice(0, eq).trim() === name) {
+      try { return decodeURIComponent(part.slice(eq + 1).trim()); } catch { return null; }
+    }
   }
   return null;
 }
@@ -100,19 +91,3 @@ const cookie = (value, maxAge, req) =>
 
 export const setSessionCookie = (req, token) => cookie(token, SESSION_TTL_SECONDS, req);
 export const clearSessionCookie = (req) => cookie("", 0, req);
-
-/* Guard for the API routes. Ends the response itself on failure and returns
-   null, so a handler is one `if (!session) return;` away from being protected. */
-export async function requireSession(req, res) {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret) {
-    res.status(500).json({ error: "AUTH_SECRET is not configured on the server." });
-    return null;
-  }
-  const claims = await verifySession(readCookie(req.headers.cookie), secret);
-  if (!claims) {
-    res.status(401).json({ error: "Not signed in." });
-    return null;
-  }
-  return claims;
-}

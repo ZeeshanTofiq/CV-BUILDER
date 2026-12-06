@@ -1,6 +1,6 @@
 # CV-BUILDER
 
-Single-user CV builder. React 19 + Tailwind v4 + Vite on the front, Vercel serverless
+Multi-account CV builder. React 19 + Tailwind v4 + Vite on the front, Vercel serverless
 functions + Turso (libSQL) behind a signed session cookie. Plain JS with JSX, no
 TypeScript, no test suite.
 
@@ -8,14 +8,17 @@ TypeScript, no test suite.
 src/         React app        (CVBuilder.jsx, App.jsx, LoginPage.jsx, index.css)
              api.js           the only place the browser calls the server
              queries.js       react-query: scoped folder listings and individual CV documents
-api/         Vercel functions (login, logout, session, workspace, template;
+api/         Vercel functions (login, logout, session, users, workspace, template;
                                _lib/ = db + session)
 middleware.js  edge auth gate for the app shell
 ```
 
 Startup fetches only the selected CV. Open the CV library to load the root listing.
 Each folder request returns its immediate child folders and CV metadata. Fetch a full
-CV document only when it is opened. Keep library writes scoped to the affected item.
+CV document only when it is opened. Scope all library access to the authenticated
+account, including searches, folder relationships, and the selected CV. Account
+management requires an administrator. First-admin setup copies the legacy library
+in a single transaction.
 
 ## Rules
 

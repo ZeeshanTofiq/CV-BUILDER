@@ -16,8 +16,7 @@ export default function LoginPage({ onSignedIn }) {
     setBusy(true);
     setError(null);
     try {
-      const { email: signedInAs } = await signIn(email, password);
-      onSignedIn(signedInAs);
+      onSignedIn(await signIn(email, password));
     } catch (err) {
       // The server deliberately does not say which half was wrong, and neither
       // does this. Repeat its message rather than inventing a friendlier one.
@@ -67,6 +66,7 @@ export default function LoginPage({ onSignedIn }) {
               className={inputCls}
               placeholder="••••••••"
               autoComplete="current-password"
+              maxLength={256}
               required
               disabled={busy}
             />

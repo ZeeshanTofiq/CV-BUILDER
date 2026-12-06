@@ -1,6 +1,5 @@
 import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as api from "./api.js";
 
 const keys = {
   current: ["current-cv"],
@@ -10,7 +9,7 @@ const keys = {
   template: (id) => ["template", id],
 };
 
-export function useWorkspace() {
+export function useWorkspace(api) {
   const qc = useQueryClient();
   return useQuery({
     queryKey: keys.current,
@@ -23,7 +22,7 @@ export function useWorkspace() {
   });
 }
 
-export function useLibraryFolder(id, enabled = true) {
+export function useLibraryFolder(api, id, enabled = true) {
   return useQuery({
     queryKey: keys.folder(id),
     enabled,
@@ -31,7 +30,7 @@ export function useLibraryFolder(id, enabled = true) {
   });
 }
 
-export function useLibrarySearch(term) {
+export function useLibrarySearch(api, term) {
   return useQuery({
     queryKey: keys.search(term),
     queryFn: ({ signal }) => api.searchLibrary(term, signal),
@@ -39,7 +38,7 @@ export function useLibrarySearch(term) {
   });
 }
 
-export function useWorkspaceActions() {
+export function useWorkspaceActions(api) {
   const qc = useQueryClient();
   const refreshLibrary = () => {
     return qc.invalidateQueries({ queryKey: keys.library });
@@ -47,7 +46,7 @@ export function useWorkspaceActions() {
 
   const readTemplate = useCallback(
     (id) => qc.fetchQuery({ queryKey: keys.template(id), queryFn: () => api.fetchTemplate(id) }),
-    [qc],
+    [api, qc],
   );
 
   const rememberTemplate = useCallback((doc) => {
