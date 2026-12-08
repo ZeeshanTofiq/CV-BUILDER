@@ -21,10 +21,14 @@ function createAccountCache() {
 
 const USERS_PATH = "/manage-users";
 
-function requestedPath() {
+function requestedPath(admin) {
   const { pathname, search } = window.location;
-  const requested = new URLSearchParams(search).get("next");
-  return pathname === USERS_PATH || (pathname === "/login" && requested === USERS_PATH) ? USERS_PATH : "/";
+  const params = new URLSearchParams(search);
+  if (admin && (pathname === USERS_PATH || (pathname === "/login" && params.get("next") === USERS_PATH))) {
+    return USERS_PATH;
+  }
+  const cv = params.get("cv");
+  return cv && (pathname === "/" || pathname === "/login") ? `/?${new URLSearchParams({ cv })}` : "/";
 }
 
 function AccountWorkspace({ session, onSignOut }) {
@@ -33,9 +37,12 @@ function AccountWorkspace({ session, onSignOut }) {
   const [path, setPath] = useState(currentPath);
   const [editorVisited, setEditorVisited] = useState(() => currentPath() === "/");
   const editor = useRef(null);
+  const focusEditorOnReturn = useRef(false);
 
   const navigate = (next, updateHistory = true) => {
-    if (updateHistory && window.location.pathname !== next) window.history.pushState(null, "", next);
+    if (updateHistory && window.location.pathname !== next) {
+      window.history.pushState({ fromEditor: next === USERS_PATH }, "", next);
+    }
     if (next === "/") setEditorVisited(true);
     setPath(next);
   };
@@ -44,6 +51,10 @@ function AccountWorkspace({ session, onSignOut }) {
     const handlePop = () => {
       const next = admin && window.location.pathname === USERS_PATH ? USERS_PATH : "/";
       navigate(next, false);
+      if (next === "/" && focusEditorOnReturn.current) {
+        focusEditorOnReturn.current = false;
+        requestAnimationFrame(() => editor.current?.querySelector('[aria-label="Manage users"]')?.focus());
+      }
     };
     window.addEventListener("popstate", handlePop);
     return () => window.removeEventListener("popstate", handlePop);
@@ -51,6 +62,11 @@ function AccountWorkspace({ session, onSignOut }) {
 
   const inUsers = admin && path === USERS_PATH;
   const backToEditor = () => {
+    if (window.history.state?.fromEditor) {
+      focusEditorOnReturn.current = true;
+      window.history.back();
+      return;
+    }
     navigate("/");
     requestAnimationFrame(() => editor.current?.querySelector('[aria-label="Manage users"]')?.focus());
   };
@@ -59,7 +75,7 @@ function AccountWorkspace({ session, onSignOut }) {
     <>
       {editorVisited && (
         <div ref={editor} hidden={inUsers} inert={inUsers}>
-          <CVBuilder api={session.api} authEmail={session.account.email} onSignOut={onSignOut}
+          <CVBuilder api={session.api} authEmail={session.account.email} onSignOut={onSignOut} visible={!inUsers}
             onManageUsers={admin ? () => navigate(USERS_PATH) : undefined} />
         </div>
       )}
@@ -78,8 +94,10 @@ export default function App() {
   const signedIn = useCallback((account) => {
     setSession({ account, api: accountApi(account.id), cache: createAccountCache() });
     setChecking(false);
-    const destination = account.role === "admin" ? requestedPath() : "/";
-    if (window.location.pathname !== destination) window.history.replaceState(null, "", destination);
+    const destination = requestedPath(account.role === "admin");
+    if (window.location.pathname + window.location.search !== destination) {
+      window.history.replaceState(null, "", destination);
+    }
   }, []);
 
   useEffect(() => {

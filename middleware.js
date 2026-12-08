@@ -21,6 +21,9 @@ export default async function middleware(request) {
   if (!claims && !atLogin) {
     const login = new URL("/login", url);
     if (url.pathname === "/manage-users") login.searchParams.set("next", url.pathname);
+    if (url.pathname === "/" && url.searchParams.has("cv")) {
+      login.searchParams.set("cv", url.searchParams.get("cv"));
+    }
     return Response.redirect(login, 307);
   }
   return undefined; // Only the API can tell whether a signed cookie was revoked.

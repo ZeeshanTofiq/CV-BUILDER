@@ -9,10 +9,11 @@ const keys = {
   template: (id) => ["template", id],
 };
 
-export function useWorkspace(api) {
+export function useWorkspace(api, enabled = true) {
   const qc = useQueryClient();
   return useQuery({
     queryKey: keys.current,
+    enabled,
     queryFn: async () => {
       const result = await api.fetchCurrent();
       if (result.active) qc.setQueryData(keys.template(result.active.id), result.active);

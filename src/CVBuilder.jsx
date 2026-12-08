@@ -1399,10 +1399,11 @@ function TemplateBrowser({
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOut = () => {} }) {
+export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOut = () => {}, visible = true }) {
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
   const [activeTemplate, setActiveTemplate] = useState(null);
   const activeId = activeTemplate?.id;
+  const [linkedId, setLinkedId] = useState(() => new URLSearchParams(window.location.search).get("cv"));
   const [dirty, setDirty] = useState(false);
   const [persistent, setPersistent] = useState(true);
   const [bootError, setBootError] = useState(null);
@@ -1410,7 +1411,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
   // rather than the whole browser locking up behind one request.
   const [opening, setOpening] = useState(null);
 
-  const { data: ws, isError: currentFailed, isFetching: currentFetching, error: currentError, refetch: reloadCurrent } = useWorkspace(api);
+  const { data: ws, isError: currentFailed, isFetching: currentFetching, error: currentError, refetch: reloadCurrent } = useWorkspace(api, !linkedId);
   const {
     readTemplate, rememberTemplate, changeLibrary, saveStructure, saveDoc,
     createTemplate: createRemote,
@@ -1428,6 +1429,10 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
   const [fitZoom, setFitZoom] = useState(0.82);
   const [mobileView, setMobileView] = useState("edit");
   const showMobileEditor = mobileView === "edit" && sidebarOpen;
+  const openMobileEditor = () => {
+    setMobileView("edit");
+    setSidebarOpen(true);
+  };
   const [toast, setToast] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [showGuide, setShowGuide] = useState(false);
@@ -1460,6 +1465,15 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
     rememberTemplate(doc);
   }, [rememberTemplate]);
 
+  useEffect(() => {
+    if (!visible || linkedId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("cv") === (activeId ?? null)) return;
+    if (activeId) url.searchParams.set("cv", activeId);
+    else url.searchParams.delete("cv");
+    window.history.replaceState(window.history.state, "", url);
+  }, [activeId, linkedId, visible]);
+
   const bootedRef = useRef(false);
   useEffect(() => {
     if (currentError?.unauthorized) onSignOut();
@@ -1467,20 +1481,26 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
 
   const unreadableCurrent = !ready && ws?.activeId && !ws.active;
   useEffect(() => {
-    if (!ws || currentFetching || currentFailed || bootedRef.current || bootError || unreadableCurrent) return;
+    if (bootedRef.current || bootError) return;
+    if (!linkedId && (!ws || currentFetching || currentFailed || unreadableCurrent)) return;
     bootedRef.current = true;
 
     const seed = normalizeCV(EMPTY_DATA);
-    const openingDocument = ws.active
-      ? readTemplate(ws.active.id)
+    const requestedId = linkedId || ws.active?.id;
+    const openingDocument = requestedId
+      ? readTemplate(requestedId)
       : createRemote({ name: "Untitled CV", data: seed, makeActive: true })
         .then((meta) => ({ ...meta, data: seed }));
 
-    openingDocument.then(showDocument).catch((error) => {
+    openingDocument.then((doc) => {
+      showDocument(doc);
+      setLinkedId(null);
+    }).catch((error) => {
       if (error.unauthorized) onSignOut();
+      else if (linkedId && error.status === 404) setBootError("This CV is unavailable in your account.");
       else setBootError(error.message);
     });
-  }, [ws, currentFetching, currentFailed, bootError, unreadableCurrent, readTemplate, showDocument, createRemote, onSignOut]);
+  }, [linkedId, ws, currentFetching, currentFailed, bootError, unreadableCurrent, readTemplate, showDocument, createRemote, onSignOut]);
 
   /* Marks a key busy for the life of one async action. finally, so a thrown
      request leaves the button clickable again rather than spinning forever. */
@@ -1881,15 +1901,27 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
           <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-800 mb-3">
             <AlertTriangle size={18} />
           </div>
-          <h1 className="text-sm font-semibold text-stone-900 mb-1">Could not load your workspace</h1>
+          <h1 className="text-sm font-semibold text-stone-900 mb-1">{linkedId ? "Could not open this CV" : "Could not load your workspace"}</h1>
           <p className="text-xs text-stone-500 mb-4">{currentError?.message || bootError || "The selected CV could not be read."}</p>
           <p className="text-[11px] text-stone-400 mb-5">
             Nothing has been changed. Your saved CVs are still in the database.
           </p>
-          <div className="flex justify-center gap-2">
-            <Btn variant="primary" onClick={() => { setBootError(null); bootedRef.current = false; reloadCurrent(); }}>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Btn variant="primary" onClick={() => {
+              setBootError(null);
+              bootedRef.current = false;
+              if (!linkedId) reloadCurrent();
+            }}>
               <RotateCcw size={14} /> Try again
             </Btn>
+            {linkedId && (
+              <Btn variant="outline" onClick={() => {
+                window.history.replaceState(window.history.state, "", "/");
+                bootedRef.current = false;
+                setBootError(null);
+                setLinkedId(null);
+              }}>Open workspace</Btn>
+            )}
             <Btn variant="outline" onClick={onSignOut}><LogOut size={14} /> Sign out</Btn>
           </div>
         </div>
@@ -1908,7 +1940,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
   /* ================================================================ */
 
   return (
-    <div className="app-shell h-screen flex flex-col overflow-hidden" style={{ background: C.workspace, color: C.ink }}>
+    <div className="app-shell h-screen supports-[height:100dvh]:h-dvh flex flex-col overflow-hidden" style={{ background: C.workspace, color: C.ink }}>
       <DocStyles />
 
       {/* ---------------- Header ---------------- */}
@@ -2077,6 +2109,9 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
         {/* ---------- Preview ---------- */}
         <main className={`preview-scroll flex-1 min-w-0 overflow-auto ${showMobileEditor ? "hidden" : "block"} lg:block`}>
           <div className="no-print sticky top-0 z-10 flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 bg-white/85 backdrop-blur border-b border-stone-200">
+            <Btn size="sm" variant="outline" className="min-h-8 shrink-0 lg:hidden" onClick={openMobileEditor}>
+              <Pencil size={13} /> Edit CV
+            </Btn>
             <span className="text-xs text-stone-500 tabular-nums truncate">
               {pageCount} {pageCount === 1 ? "page" : "pages"}<span className="hidden sm:inline"> at A4</span>
             </span>
@@ -2146,7 +2181,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
           <button
             key={k}
             ref={k === "preview" ? mobilePreviewRef : undefined}
-            onClick={() => { setMobileView(k); if (k === "edit") setSidebarOpen(true); }}
+            onClick={k === "edit" ? openMobileEditor : () => setMobileView("preview")}
             aria-pressed={k === (showMobileEditor ? "edit" : "preview")}
             className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium"
             style={{ color: (showMobileEditor ? "edit" : "preview") === k ? C.accent : "#78716C" }}
