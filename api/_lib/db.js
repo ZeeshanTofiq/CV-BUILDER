@@ -1,4 +1,5 @@
 import { createClient } from "@libsql/client";
+import { isTemplateId } from "../../shared/cv-templates.js";
 
 /* ------------------------------------------------------------------ */
 /*  Turso                                                              */
@@ -511,7 +512,8 @@ export async function copyTemplate(userId, { fromId, id, name, makeActive }) {
       sql: `INSERT INTO user_templates (user_id, id, name, folder_id, position, updated_at, data)
             SELECT ?1, ?2, ?3, folder_id,
                    (SELECT COALESCE(MAX(position), -1) + 1 FROM user_templates WHERE user_id = ?1),
-                   ?4, data FROM user_templates WHERE user_id = ?1 AND id = ?5 RETURNING folder_id`,
+                   ?4, json_remove(data, '$.settings.templateId')
+            FROM user_templates WHERE user_id = ?1 AND id = ?5 RETURNING folder_id`,
       args: [userId, id, name, now, fromId],
     },
     ...(makeActive ? [activeStatement(userId, id)] : []),
@@ -608,6 +610,8 @@ const MAX_DOC_BYTES = 1_000_000;
 export function validateDoc(body) {
   if (!body || typeof body !== "object") return "Body must be a JSON object.";
   if (!body.data || typeof body.data !== "object" || Array.isArray(body.data)) return "data must be an object.";
+  const templateId = body.data.settings?.templateId;
+  if (templateId !== undefined && !isTemplateId(templateId)) return "Choose an available CV template.";
   if (body.name !== undefined && typeof body.name !== "string") return "name must be a string.";
   if (body.folderId !== undefined && body.folderId !== null && typeof body.folderId !== "string") {
     return "folderId must be a string or null.";

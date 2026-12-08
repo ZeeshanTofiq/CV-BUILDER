@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "settings": {
+    "templateId": "classic",
     "headerAlign": "left",
     "fontScale": 1,
     "sectionGap": 1,

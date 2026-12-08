@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_TEMPLATE_ID } from "../shared/cv-templates.js";
 import { requireSession } from "./_lib/auth.js";
 import {
   copyTemplate,
@@ -65,7 +66,10 @@ export default async function handler(req, res) {
         id: newId(),
         name: name ?? (body.numberedName === true ? null : "Untitled CV"),
         folderId: body.folderId ?? null,
-        data: body.data,
+        data: {
+          ...body.data,
+          settings: { ...body.data.settings, templateId: DEFAULT_TEMPLATE_ID },
+        },
         makeActive: body.makeActive === true,
       });
       return res.status(201).json(made);

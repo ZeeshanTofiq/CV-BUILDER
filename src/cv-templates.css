@@ -1,0 +1,425 @@
+.cv-root {
+  color-scheme: light;
+  overflow-wrap: anywhere;
+  orphans: 2;
+  widows: 2;
+}
+
+.cv-header,
+.cv-section-heading,
+.cv-root .cv-entry-head,
+.cv-root .cv-entry-sub {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.cv-root:not(.cv-classic) {
+  color: var(--ink);
+  line-height: 1.42;
+}
+
+.cv-root:not(.cv-classic) .cv-rule {
+  border-color: var(--rule);
+}
+
+.cv-root:not(.cv-classic) .cv-section-heading {
+  margin-bottom: 4pt;
+}
+
+.cv-root:not(.cv-classic) .cv-contact,
+.cv-root:not(.cv-classic) .cv-contact a {
+  color: var(--ink);
+}
+
+/* Executive leads with a formal masthead, summary, and role-first career history. */
+.cv-root.cv-executive {
+  --ink: #292522;
+  --rule: #a08a67;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.cv-executive .cv-header {
+  border-top: 1pt solid var(--rule);
+  border-bottom: 3pt double var(--rule);
+  padding: 12pt 0 9pt;
+}
+
+.cv-executive .cv-name {
+  font-size: calc(29pt * var(--fs));
+  font-weight: 400;
+  letter-spacing: .075em;
+}
+
+.cv-executive .cv-title {
+  font-style: italic;
+  margin: 3pt 0 5pt;
+}
+
+.cv-executive .cv-sec-summary {
+  padding: 7pt 11pt 8pt;
+  border-left: 2pt solid var(--rule);
+  background: #f7f4ed;
+}
+
+.cv-executive .cv-sec-summary .cv-para {
+  font-size: calc(12pt * var(--fs));
+  line-height: 1.48;
+}
+
+.cv-executive .cv-sec-summary .cv-rule {
+  display: none;
+}
+
+.cv-executive .cv-experience-entry {
+  margin-bottom: calc(11pt * var(--fs));
+}
+
+.cv-executive .cv-entry-secondary {
+  display: block;
+  color: #544637;
+}
+
+.cv-executive .cv-experience-entry .cv-entry-head:has(.cv-entry-date) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(33%);
+  align-items: baseline;
+  gap: 8pt;
+}
+
+.cv-executive .cv-entry-date {
+  text-align: right;
+}
+
+.cv-executive .cv-entry-separator,
+.cv-executive .cv-date-separator {
+  display: none;
+}
+
+/* Modern pairs a split masthead with a dated experience rail. */
+.cv-root.cv-modern {
+  --ink: #173734;
+  --rule: #7fa9a1;
+  font-family: "Trebuchet MS", Arial, sans-serif;
+}
+
+.cv-modern .cv-header {
+  padding: 0 0 9pt;
+  border-bottom: 3pt solid #247268;
+}
+
+.cv-modern .cv-header:has(.cv-contact-group),
+.cv-professional .cv-header:has(.cv-contact-group) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 32%);
+  gap: 10pt;
+  align-items: end;
+}
+
+.cv-modern .cv-contact-group {
+  border-left: 1pt solid var(--rule);
+  padding-left: 8pt;
+}
+
+.cv-modern .cv-name {
+  color: #104a43;
+  font-size: calc(31pt * var(--fs));
+  letter-spacing: -.027em;
+  text-transform: none;
+}
+
+.cv-modern .cv-title {
+  font-size: calc(12.5pt * var(--fs));
+}
+
+.cv-modern .cv-sec-title {
+  color: #145a51;
+}
+
+.cv-modern .cv-experience-entry {
+  padding: 1pt 0 1pt 8pt;
+  border-left: 1pt solid var(--rule);
+  margin-bottom: 9pt;
+}
+
+.cv-modern .cv-experience-entry:has(.cv-entry-date) {
+  padding-left: calc(27mm + 8pt);
+}
+
+.cv-modern .cv-entry-head:has(.cv-entry-date) {
+  display: grid;
+  grid-template-columns: minmax(0, 24mm) minmax(0, 1fr);
+  grid-template-areas: "date identity";
+  column-gap: 3mm;
+  margin-left: -27mm;
+}
+
+.cv-modern .cv-entry-identity {
+  grid-area: identity;
+}
+
+.cv-modern .cv-entry-date {
+  grid-area: date;
+  font-size: calc(9pt * var(--fs));
+  font-style: normal;
+  font-weight: 700;
+  color: #205f57;
+}
+
+.cv-modern .cv-date-separator {
+  display: none;
+}
+
+/* Minimal keeps section labels in the margin and the content in one reading column. */
+.cv-root.cv-minimal {
+  --ink: #242729;
+  --rule: #c7c8c8;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+.cv-minimal .cv-header {
+  padding-bottom: 14pt;
+  border-bottom: .75pt solid var(--rule);
+}
+
+.cv-minimal .cv-name {
+  font-size: calc(33pt * var(--fs));
+  font-weight: 400;
+  letter-spacing: -.045em;
+  text-transform: none;
+}
+
+.cv-minimal .cv-title {
+  margin: 4pt 0 5pt;
+}
+
+.cv-minimal .cv-sec {
+  display: flow-root;
+  margin-top: calc(16pt * var(--fs) * var(--gap));
+}
+
+.cv-minimal .cv-section-heading {
+  float: left;
+  width: 31mm;
+}
+
+.cv-minimal .cv-section-content {
+  margin-left: 38mm;
+}
+
+.cv-minimal .cv-sec-title {
+  font-size: calc(10pt * var(--fs));
+  color: #495156;
+  letter-spacing: .025em;
+}
+
+.cv-minimal .cv-rule {
+  display: none;
+}
+
+.cv-minimal .cv-entry-head .cv-meta {
+  font-style: normal;
+}
+
+/* Editorial opens full width before flowing through two printable columns. */
+.cv-root.cv-editorial {
+  --ink: #292529;
+  --rule: #a27983;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.cv-editorial .cv-header {
+  padding: 9pt 0 10pt;
+  border-top: 4pt solid #682c40;
+  border-bottom: 1pt solid var(--rule);
+}
+
+.cv-editorial .cv-name {
+  color: #682c40;
+  font-size: calc(39pt * var(--fs));
+  font-weight: 400;
+  letter-spacing: -.045em;
+  text-transform: none;
+}
+
+.cv-editorial .cv-title {
+  font-size: calc(13pt * var(--fs));
+  font-style: italic;
+}
+
+.cv-editorial .cv-sec-summary {
+  margin-bottom: calc(13pt * var(--fs) * var(--gap));
+}
+
+.cv-editorial .cv-sec-summary .cv-para {
+  font-size: calc(12pt * var(--fs));
+}
+
+.cv-editorial .cv-columns {
+  columns: 2;
+  column-gap: 10mm;
+  column-rule: .75pt solid #d1bfc4;
+  padding-top: 6pt;
+  border-top: 1pt solid var(--rule);
+}
+
+.cv-editorial .cv-columns > .cv-sec:first-child {
+  margin-top: 0;
+}
+
+.cv-editorial .cv-sec-title {
+  color: #682c40;
+  font-variant: small-caps;
+  letter-spacing: .055em;
+}
+
+.cv-editorial .cv-rule {
+  display: none;
+}
+
+/* Technical puts evidence of skills and shipped work above employment history. */
+.cv-root.cv-technical {
+  --ink: #202d3e;
+  --rule: #8d9fb9;
+  font-family: system-ui, sans-serif;
+}
+
+.cv-technical .cv-header {
+  border-bottom: 1.5pt solid #355577;
+  padding-bottom: 7pt;
+}
+
+.cv-technical .cv-name {
+  font-size: calc(26pt * var(--fs));
+  text-transform: none;
+}
+
+.cv-technical .cv-contact-group {
+  padding-top: 4pt;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.cv-technical .cv-sec-title {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: calc(10.5pt * var(--fs));
+  color: #254d79;
+  text-transform: uppercase;
+  letter-spacing: .075em;
+}
+
+.cv-technical .cv-sec-skills {
+  padding: 8pt 9pt;
+  border: .75pt solid var(--rule);
+  background: #f0f5fa;
+}
+
+.cv-technical .cv-sec-skills .cv-rule {
+  display: none;
+}
+
+.cv-technical .cv-skill-groups {
+  columns: 2;
+  column-gap: 7mm;
+}
+
+.cv-technical .cv-skill-groups .cv-skill-line {
+  margin-bottom: 5pt;
+}
+
+.cv-technical .cv-skill-groups dt {
+  color: #254d79;
+}
+
+.cv-technical .cv-sec-projects .cv-entry-sub {
+  color: #254d79;
+}
+
+.cv-technical .cv-sec-projects .cv-block {
+  padding-left: 8pt;
+  border-left: 1.5pt solid var(--rule);
+}
+
+/* Professional separates qualifications from the main career narrative. */
+.cv-root.cv-professional {
+  --ink: #263448;
+  --rule: #9eafc4;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+.cv-professional .cv-header {
+  padding: 8pt 10pt;
+  border-bottom: 2pt solid #2e4c70;
+  background: #eaf0f7;
+}
+
+.cv-professional .cv-name {
+  color: #234064;
+  font-size: calc(29pt * var(--fs));
+  font-weight: 700;
+  letter-spacing: -.02em;
+  text-transform: none;
+}
+
+.cv-professional .cv-contact-group {
+  border-left: 1pt solid var(--rule);
+  padding-left: 7pt;
+}
+
+.cv-professional .cv-sidebar-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 31%) minmax(0, 1fr);
+  grid-template-areas: "sidebar primary";
+  gap: 7mm;
+  margin-top: calc(12pt * var(--fs) * var(--gap));
+}
+
+.cv-primary {
+  grid-area: primary;
+}
+
+.cv-sidebar {
+  grid-area: sidebar;
+  padding: 8pt 9pt;
+  border-left: 2pt solid var(--rule);
+  background: #f1f5fa;
+}
+
+.cv-sidebar > .cv-sec:first-child,
+.cv-primary > .cv-sec:first-child {
+  margin-top: 0;
+}
+
+.cv-professional .cv-sec-title {
+  color: #234064;
+}
+
+.cv-professional .cv-sidebar .cv-sec-title {
+  font-size: calc(10pt * var(--fs));
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+
+.cv-professional .cv-sidebar .cv-skills td.k {
+  width: 40%;
+}
+
+@media print {
+  .cv-executive .cv-sec-summary,
+  .cv-technical .cv-sec-skills,
+  .cv-professional .cv-header,
+  .cv-professional .cv-sidebar {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  /* Keep long documents in ordinary page flow so independent sidebar tracks
+     do not crowd or truncate the main column when the page breaks. */
+  .cv-professional.cv-print-flow .cv-sidebar-layout {
+    display: block;
+  }
+
+  .cv-professional.cv-print-flow .cv-sidebar {
+    margin-top: calc(12pt * var(--fs) * var(--gap));
+  }
+}
