@@ -6,15 +6,14 @@ import {
   ArrowLeft, FolderOpen, MoreVertical, Search, LayoutGrid, LayoutTemplate, List, ListTree, Users,
 } from "lucide-react";
 import { Area, Btn, Field, inputCls, Modal, Select, Text } from "./ui.jsx";
-import { useLibraryFolder, useLibrarySearch, useWorkspace, useWorkspaceActions } from "./queries.js";
-import { CV_TEMPLATES, DEFAULT_TEMPLATE_ID, isTemplateId } from "../shared/cv-templates.js";
-import "./cv-templates.css";
+import { useLayouts, useLibraryFolder, useLibrarySearch, useWorkspace, useWorkspaceActions } from "./queries.js";
+import { CV_TEMPLATES, DEFAULT_TEMPLATE_ID } from "../shared/cv-templates.js";
+import { EMPTY_DATA, SKILL_STYLES, linesToArr, normalizeCV, uid, validateCV } from "../shared/cv-document.js";
+import { CVDocument, DocStyles, PrintFrame } from "./CVDocument.jsx";
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
 /* ------------------------------------------------------------------ */
-
-const SCHEMA_VERSION = 1;
 
 const C = {
   workspace: "#E7E5E0",
@@ -26,77 +25,7 @@ const C = {
   danger: "#B91C1C",
 };
 
-const uid = () => Math.random().toString(36).slice(2, 10);
-// A leading -, * or + is a markdown list marker, not bullet text: drop it so a
-// list pasted from a markdown document imports as bullets rather than literals.
-const linesToArr = (s) =>
-  String(s || "").split("\n").map((l) => l.trim().replace(/^[-+]\s+|^\*\s+/, "")).filter(Boolean);
 const arrToLines = (a) => (Array.isArray(a) ? a.join("\n") : String(a || ""));
-
-/* ------------------------------------------------------------------ */
-/*  Inline markdown                                                    */
-/* ------------------------------------------------------------------ */
-
-/* Every string in the schema is inline markdown, and the same nodes render to
-   the screen preview and to the printed PDF. Inline only, deliberately:
-   sections, bullets and skill rows are already structure in the schema, so the
-   text itself only needs emphasis, code, strikethrough and links. Parsed into
-   React nodes rather than HTML, so an imported file cannot inject markup. */
-
-const MD_SRC = [
-  String.raw`\\([\\*_~\x60\[\]()])`,            // \* escape
-  String.raw`(\*\*|__)(?=\S)([\s\S]*?\S)\2`,    // **bold**
-  String.raw`(\*|_)(?=\S)([\s\S]*?\S)\4`,       // *italic*
-  String.raw`~~(?=\S)([\s\S]*?\S)~~`,           // ~~strike~~
-  String.raw`\x60([^\x60]+)\x60`,               // `code`
-  String.raw`\[([^\]]*)\]\(\s*([^\s)]+)\s*\)`,  // [label](url)
-].join("|");
-
-// Anything that is not a known safe scheme is forced onto https, so a hand
-// written or imported file cannot smuggle in a javascript: href.
-const MD_SAFE_HREF = /^(https?:|mailto:|tel:|#|\/)/i;
-const mdHref = (url) => (MD_SAFE_HREF.test(url) ? url : `https://${url.replace(/^\w+:/, "")}`);
-
-function mdNodes(text, kp) {
-  const src = String(text ?? "");
-  if (!src) return [];
-  const re = new RegExp(MD_SRC, "g"); // fresh per call: mdNodes recurses into itself
-  const out = [];
-  let pos = 0, n = 0, m;
-  while ((m = re.exec(src)) !== null) {
-    // `_` only opens emphasis at a word boundary, so snake_case and API_KEY survive
-    if ((m[2] === "__" || m[4] === "_") &&
-        (/\w/.test(src[m.index - 1] || "") || /\w/.test(src[m.index + m[0].length] || ""))) continue;
-    if (m.index > pos) out.push(src.slice(pos, m.index));
-    const k = `${kp}${n++}`;
-    if (m[1] !== undefined) out.push(m[1]);
-    else if (m[2]) out.push(<strong key={k}>{mdNodes(m[3], `${k}.`)}</strong>);
-    else if (m[4]) out.push(<em key={k}>{mdNodes(m[5], `${k}.`)}</em>);
-    else if (m[6] !== undefined) out.push(<s key={k}>{mdNodes(m[6], `${k}.`)}</s>);
-    else if (m[7] !== undefined) out.push(<code key={k} className="cv-code">{m[7]}</code>);
-    else out.push(<a key={k} href={mdHref(m[9])}>{mdNodes(m[8], `${k}.`)}</a>);
-    pos = m.index + m[0].length;
-  }
-  if (pos < src.length) out.push(src.slice(pos));
-  return out;
-}
-
-/* One field. Newlines inside it become hard breaks. */
-const Md = ({ text }) =>
-  String(text ?? "").split("\n").map((line, i) => (
-    <React.Fragment key={i}>{i > 0 && <br />}{mdNodes(line, `${i}.`)}</React.Fragment>
-  ));
-
-/* A long field. A blank line starts a new paragraph; the last one can drop its
-   trailing margin so a section does not end on dead space. */
-function MdParagraphs({ text, className, lastStyle }) {
-  const paras = String(text || "").split(/\n{2,}/).filter((x) => x.trim());
-  return paras.map((para, i) => (
-    <p key={i} className={className} style={i === paras.length - 1 ? lastStyle : undefined}>
-      <Md text={para} />
-    </p>
-  ));
-}
 
 /* Markers removed, for the left panel labels that are plain text. `_` is left
    alone there: a snake_case name in a title is likelier than _emphasis_. */
@@ -107,17 +36,6 @@ const mdPlain = (s) =>
     .replace(/\\([\\*_~`[\]()])/g, "$1");
 
 const MD_HINT = "Markdown: **bold**, *italic*, `code`, [text](url).";
-
-/* How the Technical Skills block is laid out. The two column forms keep the
-   category in a fixed left gutter; the other two give the whole width back to
-   the skill list, which is what you want when the categories are short and the
-   lists are long. */
-const SKILL_STYLES = [
-  ["columns", "Two columns", "Category in a fixed left gutter."],
-  ["ruled", "Two columns, ruled", "Same, with a hairline under each row."],
-  ["inline", "Inline label", "Category and skills on one flowing line. Narrowest."],
-  ["bullets", "Bulleted list", "Matches the bullets used elsewhere on the page."],
-];
 
 /* ------------------------------------------------------------------ */
 /*  Default data (mirrors the reference CV)                            */
@@ -261,141 +179,6 @@ const DEFAULT_DATA = {
   ]
 };
 
-const EMPTY_DATA = {
-  schemaVersion: SCHEMA_VERSION,
-  settings: { templateId: DEFAULT_TEMPLATE_ID, headerAlign: "left", fontScale: 1, sectionGap: 1, skillsStyle: "columns", accentRule: true },
-  personal: { name: "", title: "", email: "", phone: "", portfolio: "", location: "" },
-  summary: { text: "", certification: "" },
-  skills: [],
-  aiDevelopment: [],
-  experience: [],
-  education: [],
-  projects: [],
-};
-
-/* ------------------------------------------------------------------ */
-/*  Schema: validation + normalisation                                 */
-/* ------------------------------------------------------------------ */
-
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isStr = (v) => typeof v === "string";
-
-function validateCV(raw) {
-  const errors = [];
-  const warnings = [];
-
-  if (!isObj(raw)) {
-    return { errors: ["The file must contain a JSON object at the top level."], warnings };
-  }
-
-  if (raw.schemaVersion !== undefined && raw.schemaVersion !== SCHEMA_VERSION) {
-    warnings.push(`schemaVersion is ${raw.schemaVersion}; this builder expects ${SCHEMA_VERSION}. Import will continue.`);
-  }
-  if (raw.settings?.templateId !== undefined && !isTemplateId(raw.settings.templateId)) {
-    warnings.push("The file specifies an unavailable template. The current template will be kept.");
-  }
-
-  // personal
-  if (!isObj(raw.personal)) {
-    errors.push('"personal" is missing or is not an object.');
-  } else {
-    if (!isStr(raw.personal.name) || !raw.personal.name.trim()) errors.push('"personal.name" is required and must be a non-empty string.');
-    ["title", "email", "phone", "portfolio", "location"].forEach((k) => {
-      if (raw.personal[k] !== undefined && !isStr(raw.personal[k])) errors.push(`"personal.${k}" must be a string.`);
-    });
-    if (!raw.personal.email) warnings.push('"personal.email" is empty. The contact line will look incomplete.');
-  }
-
-  // summary
-  if (raw.summary !== undefined) {
-    if (!isObj(raw.summary)) errors.push('"summary" must be an object with "text" and "certification".');
-    else {
-      if (raw.summary.text !== undefined && !isStr(raw.summary.text)) errors.push('"summary.text" must be a string.');
-      if (raw.summary.certification !== undefined && !isStr(raw.summary.certification)) errors.push('"summary.certification" must be a string.');
-    }
-  }
-
-  const arrayRules = [
-    { key: "skills", required: ["category"], strings: ["category", "items"] },
-    { key: "aiDevelopment", required: ["heading"], strings: ["heading", "paragraph"] },
-    { key: "experience", required: ["company"], strings: ["company", "role", "startDate", "endDate"], bullets: true },
-    { key: "education", required: ["degree"], strings: ["degree", "institute", "duration"] },
-    { key: "projects", required: ["name"], strings: ["name", "role", "description", "stack"], bullets: true },
-  ];
-
-  arrayRules.forEach(({ key, required, strings, bullets }) => {
-    if (raw[key] === undefined) {
-      warnings.push(`"${key}" is missing. That section will be empty.`);
-      return;
-    }
-    if (!Array.isArray(raw[key])) {
-      errors.push(`"${key}" must be an array.`);
-      return;
-    }
-    raw[key].forEach((item, i) => {
-      const at = `${key}[${i}]`;
-      if (!isObj(item)) {
-        errors.push(`${at} must be an object.`);
-        return;
-      }
-      required.forEach((r) => {
-        if (!isStr(item[r]) || !item[r].trim()) errors.push(`${at}.${r} is required and must be a non-empty string.`);
-      });
-      strings.forEach((s) => {
-        if (item[s] !== undefined && !isStr(item[s])) errors.push(`${at}.${s} must be a string.`);
-      });
-      if (bullets && item.bullets !== undefined) {
-        if (!Array.isArray(item.bullets) && !isStr(item.bullets)) {
-          errors.push(`${at}.bullets must be an array of strings (a single string is also accepted).`);
-        } else if (Array.isArray(item.bullets) && item.bullets.some((b) => !isStr(b))) {
-          errors.push(`${at}.bullets must contain strings only.`);
-        }
-      }
-    });
-  });
-
-  return { errors, warnings };
-}
-
-function normalizeCV(raw) {
-  const src = isObj(raw) ? raw : {};
-  const p = isObj(src.personal) ? src.personal : {};
-  const s = isObj(src.summary) ? src.summary : {};
-  const set = isObj(src.settings) ? src.settings : {};
-  const arr = (v) => (Array.isArray(v) ? v : []);
-  const str = (v) => (isStr(v) ? v : "");
-
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    settings: {
-      templateId: isTemplateId(set.templateId) ? set.templateId : DEFAULT_TEMPLATE_ID,
-      headerAlign: set.headerAlign === "center" ? "center" : "left",
-      fontScale: typeof set.fontScale === "number" && set.fontScale >= 0.85 && set.fontScale <= 1.15 ? set.fontScale : 1,
-      sectionGap: typeof set.sectionGap === "number" && set.sectionGap >= 0.4 && set.sectionGap <= 2.5 ? set.sectionGap : 1,
-      skillsStyle: SKILL_STYLES.some(([v]) => v === set.skillsStyle) ? set.skillsStyle : "columns",
-      accentRule: set.accentRule !== false,
-    },
-    personal: {
-      name: str(p.name), title: str(p.title), email: str(p.email),
-      phone: str(p.phone), portfolio: str(p.portfolio), location: str(p.location),
-    },
-    summary: { text: str(s.text), certification: str(s.certification) },
-    skills: arr(src.skills).map((x) => ({ id: str(x.id) || uid(), category: str(x.category), items: str(x.items) })),
-    aiDevelopment: arr(src.aiDevelopment).map((x) => ({ id: str(x.id) || uid(), heading: str(x.heading), paragraph: str(x.paragraph) })),
-    experience: arr(src.experience).map((x) => ({
-      id: str(x.id) || uid(), company: str(x.company), role: str(x.role),
-      startDate: str(x.startDate), endDate: str(x.endDate),
-      bullets: Array.isArray(x.bullets) ? x.bullets.filter(isStr) : linesToArr(x.bullets || x.description),
-    })),
-    education: arr(src.education).map((x) => ({ id: str(x.id) || uid(), degree: str(x.degree), institute: str(x.institute), duration: str(x.duration) })),
-    projects: arr(src.projects).map((x) => ({
-      id: str(x.id) || uid(), name: str(x.name), role: str(x.role), description: str(x.description),
-      bullets: Array.isArray(x.bullets) ? x.bullets.filter(isStr) : linesToArr(x.bullets),
-      stack: str(x.stack),
-    })),
-  };
-}
-
 /* ------------------------------------------------------------------ */
 /*  Download helpers                                                   */
 /* ------------------------------------------------------------------ */
@@ -413,352 +196,6 @@ function downloadJSON(obj, filename) {
 }
 
 const slug = (s) => (s || "cv").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-
-/* ------------------------------------------------------------------ */
-/*  Document stylesheet (screen preview + print)                       */
-/* ------------------------------------------------------------------ */
-
-const DocStyles = () => (
-  <style>{`
-    .cv-page {
-      width: 210mm;
-      color-scheme: light;
-      background: #fff;
-      padding: 13mm 15mm;
-      box-sizing: border-box;
-      position: relative;
-      box-shadow: 0 1px 2px rgba(28,25,23,.08), 0 12px 34px rgba(28,25,23,.14);
-    }
-    .cv-root {
-      font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
-      color: #000;
-      font-size: calc(10.5pt * var(--fs, 1));
-      line-height: 1.34;
-      -webkit-font-smoothing: antialiased;
-    }
-    .cv-name {
-      font-size: calc(19pt * var(--fs, 1));
-      font-weight: 700;
-      letter-spacing: .02em;
-      text-transform: uppercase;
-      margin: 0 0 2pt;
-      line-height: 1.15;
-    }
-    .cv-title { font-size: calc(10.5pt * var(--fs, 1)); margin-bottom: 2pt; }
-    .cv-contact { font-size: calc(10pt * var(--fs, 1)); }
-    .cv-contact a { color: #1155cc; text-decoration: underline; }
-    .cv-sec { margin-top: calc(11pt * var(--fs, 1) * var(--gap, 1)); }
-    .cv-sec-title {
-      font-size: calc(12.5pt * var(--fs, 1));
-      font-weight: 700;
-      margin: 0 0 1pt;
-      break-after: avoid; page-break-after: avoid;
-    }
-    .cv-rule { border-bottom: 1.1px solid #000; margin-bottom: calc(5pt * var(--fs, 1)); }
-    .cv-para { margin: 0 0 calc(5pt * var(--fs, 1)); text-align: left; }
-    .cv-skills { width: 100%; border-collapse: collapse; }
-    .cv-skills td { vertical-align: top; padding: 0 0 calc(3pt * var(--fs, 1)); break-inside: avoid; page-break-inside: avoid; }
-    .cv-skills td.k { width: 27%; font-weight: 700; padding-right: 8pt; }
-    .cv-skills.cv-skills--ruled td { padding: calc(2.5pt * var(--fs, 1)) 0; border-bottom: .5px solid #D9D9D9; }
-    .cv-skills.cv-skills--ruled td.k { padding-right: 8pt; }
-    .cv-skills.cv-skills--ruled tr:first-child td { padding-top: 0; }
-    .cv-skills.cv-skills--ruled tr:last-child td { padding-bottom: 0; border-bottom: 0; }
-    .cv-skill-line { margin-bottom: calc(3pt * var(--fs, 1)); break-inside: avoid; page-break-inside: avoid; }
-    .cv-skill-line:last-child { margin-bottom: 0; }
-    /* Tailwind's preflight sets list-style: none on every ul, which silently
-       strips the markers from all of these. Put them back explicitly. */
-    .cv-list { list-style: disc outside; margin: 0; padding-left: calc(15pt * var(--fs, 1)); }
-    .cv-list li { margin-bottom: calc(3pt * var(--fs, 1)); }
-    .cv-block { break-inside: avoid; page-break-inside: avoid; margin-bottom: calc(7pt * var(--fs, 1)); }
-    .cv-block:last-child { margin-bottom: 0; }
-    .cv-entry-head { font-weight: 700; margin-bottom: calc(2pt * var(--fs, 1)); }
-    .cv-entry-sub { margin-bottom: calc(2pt * var(--fs, 1)); }
-    .cv-ai-head { font-weight: 700; }
-    /* Role, dates and one-line descriptions: grey and italic so the company or
-       project name stays the thing the eye lands on when scanning. Normal weight
-       so it also reads as secondary inside a bold heading. Colour rather than a
-       background, so it prints with background graphics off. */
-    .cv-meta { font-weight: 400; font-style: italic; color: #595959; }
-    .cv-empty { color: #9b9691; font-style: italic; }
-
-    .cv-root strong { font-weight: 700; }
-    .cv-root em { font-style: italic; }
-    .cv-root s { text-decoration: line-through; }
-    .cv-root a { color: #1155cc; text-decoration: underline; }
-    .cv-code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: .92em;
-      background: #F1F0ED;
-      border-radius: 2px;
-      padding: 0 .25em;
-    }
-
-    /* The print frame. On screen it is an inert full width wrapper and .cv-page
-       padding provides the margins. In print it is what makes per page margins
-       possible at all: see the @page rule below. */
-    .print-frame { width: 100%; border-collapse: collapse; }
-    .print-frame > thead > tr > td,
-    .print-frame > tbody > tr > td,
-    .print-frame > tfoot > tr > td { padding: 0; border: 0; vertical-align: top; }
-    .print-gutter { height: 0; }
-
-    .page-guide {
-      position: absolute; left: 0; right: 0; height: 0;
-      border-top: 1px dashed rgba(15,76,76,.45);
-      pointer-events: none;
-    }
-    .page-guide span {
-      position: absolute; right: 4px; top: 3px;
-      font: 500 9px/1 ui-sans-serif, system-ui, sans-serif;
-      color: rgba(15,76,76,.7); letter-spacing: .04em; text-transform: uppercase;
-    }
-
-    /* Zero, deliberately. Chrome draws the print dialog's header and footer (the
-       date, the page title, the URL, the page number) inside the @page margin
-       box, and there is no CSS switch to turn them off. Leaving no margin box
-       leaves nowhere to draw them, so they disappear without the reader having
-       to remember a checkbox.
-
-       The page margins then have to come from the content instead. Horizontal
-       padding on .cv-page repeats on every page fragment for free. Vertical
-       padding does not: it applies once at the start and once at the end of the
-       whole flow, so page two would begin flush against the paper edge. The
-       thead and tfoot of .print-frame are what fix that, because a table header
-       and footer group repeat on every page a table spans. */
-    @page { size: A4; margin: 0; }
-
-    @media print {
-      html, body { background: #fff !important; }
-      .no-print { display: none !important; }
-      .app-shell, .app-body, .preview-scroll {
-        display: block !important; height: auto !important; max-height: none !important;
-        overflow: visible !important; background: #fff !important; padding: 0 !important;
-        margin: 0 !important; border: 0 !important;
-      }
-      .cv-scale, .print-fit {
-        transform: none !important; width: auto !important; height: auto !important; margin: 0 !important;
-      }
-      .cv-stage { display: block !important; padding: 0 !important; }
-      .cv-page {
-        width: auto !important; min-height: 0 !important; padding: 0 15mm !important;
-        margin: 0 !important; box-shadow: none !important; border: 0 !important;
-      }
-      /* Repeated by the browser at the top and bottom of every printed page,
-         standing in for the @page margin that is now zero. */
-      .print-gutter { height: 13mm; }
-      .page-guide { display: none !important; }
-      .cv-root { font-size: calc(10.5pt * var(--fs, 1)); }
-      /* Background graphics are off by default in the print dialog, so shade
-         nothing: the monospace face alone carries code onto the page. */
-      .cv-code { background: transparent !important; padding: 0 !important; }
-      a { text-decoration: none; color: #1155cc; }
-    }
-  `}</style>
-);
-
-/* ------------------------------------------------------------------ */
-/*  CV document                                                        */
-/* ------------------------------------------------------------------ */
-
-const Section = ({ title, kind, children }) => (
-  <section className={`cv-sec cv-sec-${kind}`}>
-    <div className="cv-section-heading">
-      <h2 className="cv-sec-title">{title}</h2>
-      <div className="cv-rule" />
-    </div>
-    <div className="cv-section-content">{children}</div>
-  </section>
-);
-
-function SkillsBlock({ rows, style, grouped }) {
-  const label = (s) => (
-    <>
-      <strong><Md text={s.category} /></strong>
-      {s.items && <>: <Md text={s.items} /></>}
-    </>
-  );
-
-  if (style === "bullets") {
-    return <ul className="cv-list">{rows.map((s) => <li key={s.id}>{label(s)}</li>)}</ul>;
-  }
-  if (style === "inline") {
-    return rows.map((s) => <div key={s.id} className="cv-skill-line">{label(s)}</div>);
-  }
-  if (style === "columns" && grouped) {
-    return (
-      <dl className="cv-skill-groups">
-        {rows.map((s) => (
-          <div key={s.id} className="cv-skill-line">
-            <dt><strong><Md text={s.category} /></strong></dt>
-            {s.items && <dd><Md text={s.items} /></dd>}
-          </div>
-        ))}
-      </dl>
-    );
-  }
-  return (
-    <table className={`cv-skills${style === "ruled" ? " cv-skills--ruled" : ""}`}>
-      <tbody>
-        {rows.map((s) => (
-          <tr key={s.id}>
-            <td className="k"><Md text={s.category} /></td>
-            <td><Md text={s.items} /></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-const DOCUMENT_LAYOUTS = {
-  classic: { main: ["summary", "skills", "ai", "experience", "education", "projects"] },
-  executive: { intro: ["summary"], main: ["experience", "education", "skills", "projects", "ai"], roleFirst: true },
-  modern: { main: ["summary", "experience", "projects", "skills", "education", "ai"], splitContact: true },
-  minimal: { main: ["summary", "experience", "education", "skills", "projects", "ai"] },
-  editorial: { intro: ["summary"], main: ["projects", "experience", "ai", "skills", "education"], columns: true },
-  technical: { intro: ["summary", "skills"], main: ["projects", "ai", "experience", "education"], groupSkills: true },
-  professional: { main: ["summary", "experience", "projects", "ai"], sidebar: ["skills", "education"], splitContact: true },
-};
-
-function CVDocument({ data, flowSidebarInPrint = false }) {
-  const { personal: p, summary, settings } = data;
-  const align = settings.headerAlign;
-  const contactBits = [p.email, p.phone, p.location].filter(Boolean);
-
-  const templateId = settings.templateId;
-  const layout = DOCUMENT_LAYOUTS[templateId] ?? DOCUMENT_LAYOUTS.classic;
-  const sections = {
-    summary: (summary.text || summary.certification) && (
-      <Section key="summary" kind="summary" title="Professional Summary">
-        {summary.text && <MdParagraphs text={summary.text} className="cv-para" />}
-        {summary.certification && (
-          <MdParagraphs text={summary.certification} className="cv-para" lastStyle={{ marginBottom: 0 }} />
-        )}
-      </Section>
-    ),
-
-    skills: data.skills.length > 0 && (
-      <Section key="skills" kind="skills" title="Technical Skills">
-        <SkillsBlock rows={data.skills} style={settings.skillsStyle} grouped={layout.groupSkills} />
-      </Section>
-    ),
-
-    ai: data.aiDevelopment.length > 0 && (
-      <Section key="ai" kind="ai" title="AI-Augmented Development">
-        <ul className="cv-list">
-          {data.aiDevelopment.map((a) => (
-            <li key={a.id} className="cv-block">
-              <span className="cv-ai-head"><Md text={a.heading} /></span>
-              {a.paragraph && <div><Md text={a.paragraph} /></div>}
-            </li>
-          ))}
-        </ul>
-      </Section>
-    ),
-
-    experience: data.experience.length > 0 && (
-      <Section key="experience" kind="experience" title="Professional Experience">
-        {data.experience.map((e) => {
-          const dates = [e.startDate, e.endDate].filter(Boolean).join(" \u2013 ");
-          const [primary, secondary] = layout.roleFirst && e.role
-            ? [e.role, e.company]
-            : [e.company, e.role];
-          return (
-            <div key={e.id} className="cv-block cv-experience-entry">
-              <div className="cv-entry-head">
-                <span className="cv-entry-identity">
-                  <Md text={primary} />
-                  {secondary && (
-                    <span className="cv-meta cv-entry-secondary">
-                      <span className="cv-entry-separator">{" \u2014 "}</span><Md text={secondary} />
-                    </span>
-                  )}
-                </span>
-                {dates && (
-                  <span className="cv-meta cv-entry-date">
-                    <span className="cv-date-separator">{" | "}</span><Md text={dates} />
-                  </span>
-                )}
-              </div>
-              {e.bullets.length > 0 && (
-                <ul className="cv-list">
-                  {e.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
-                </ul>
-              )}
-            </div>
-          );
-        })}
-      </Section>
-    ),
-
-    education: data.education.length > 0 && (
-      <Section key="education" kind="education" title="Education">
-        {data.education.map((ed) => (
-          <div key={ed.id} className="cv-block">
-            <div className="cv-entry-head"><Md text={ed.degree} /></div>
-            {(ed.institute || ed.duration) && (
-              <div><Md text={[ed.institute, ed.duration].filter(Boolean).join(": ")} /></div>
-            )}
-          </div>
-        ))}
-      </Section>
-    ),
-
-    projects: data.projects.length > 0 && (
-      <Section key="projects" kind="projects" title="Key Projects">
-        {data.projects.map((pr) => (
-          <div key={pr.id} className="cv-block">
-            <div className="cv-entry-sub">
-              <strong><Md text={pr.name} /></strong>
-              {pr.role && <span className="cv-meta">{" \u2014 "}<Md text={pr.role} /></span>}
-              {pr.description && <span className="cv-meta">{" \u2014 "}<Md text={pr.description} /></span>}
-            </div>
-            {(pr.bullets.length > 0 || pr.stack) && (
-              <ul className="cv-list">
-                {pr.bullets.map((b, i) => <li key={i}><Md text={b} /></li>)}
-                {pr.stack && <li>Stack: <Md text={pr.stack} /></li>}
-              </ul>
-            )}
-          </div>
-        ))}
-      </Section>
-    ),
-  };
-  const renderSections = (keys = []) => keys.map((key) => sections[key]).filter(Boolean);
-  const main = renderSections(layout.main);
-  const sidebar = renderSections(layout.sidebar);
-
-  return (
-    <div className={`cv-root cv-${templateId}${flowSidebarInPrint ? " cv-print-flow" : ""}`}
-      style={{ "--fs": settings.fontScale, "--gap": settings.sectionGap }}
-    >
-      <header className="cv-header" style={{ textAlign: align }}>
-        <div className="cv-identity">
-          <h1 className="cv-name">{p.name ? <Md text={p.name} /> : <span className="cv-empty">Your name</span>}</h1>
-          {p.title && <div className="cv-title"><Md text={p.title} /></div>}
-        </div>
-        {(contactBits.length > 0 || p.portfolio) && (
-          <div className="cv-contact-group">
-            {layout.splitContact
-              ? contactBits.map((bit, index) => <div key={index} className="cv-contact"><Md text={bit} /></div>)
-              : contactBits.length > 0 && <div className="cv-contact"><Md text={contactBits.join(" | ")} /></div>}
-            {p.portfolio && <div className="cv-contact">Portfolio: <a href={p.portfolio}>{p.portfolio}</a></div>}
-          </div>
-        )}
-      </header>
-
-      {renderSections(layout.intro)}
-      {sidebar.length > 0 && main.length > 0 ? (
-        <div className="cv-sidebar-layout">
-          <div className="cv-primary">{main}</div>
-          <aside className="cv-sidebar" aria-label="Skills and education">{sidebar}</aside>
-        </div>
-      ) : (
-        <div className={layout.columns ? "cv-columns" : undefined}>{main}{sidebar}</div>
-      )}
-    </div>
-  );
-}
 
 const TEMPLATE_SAMPLE = normalizeCV({
   personal: {
@@ -808,36 +245,39 @@ const TEMPLATE_SAMPLE = normalizeCV({
   ],
 });
 
-function TemplatePicker({ current, onApply, onClose }) {
+function TemplatePicker({ layouts, current, onApply, onClose }) {
   const [selected, setSelected] = useState(current);
 
   return (
     <Modal open title="CV templates" onClose={onClose} wide scrollBody={false}>
       <div className="min-h-0 overflow-y-auto p-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {CV_TEMPLATES.map(({ id, name, description }) => (
-            <div key={id} className="relative flex flex-col gap-2 rounded-lg border p-2"
-              style={{ borderColor: selected === id ? C.accent : C.line, background: selected === id ? C.accentSoft : "#fff" }}
-            >
-              <div aria-hidden="true" inert className="relative mx-auto aspect-[210/297] w-[112px] overflow-hidden border border-stone-200 bg-white sm:w-[142px]">
-                <div className="absolute top-0 left-0 w-[210mm] p-[13mm_15mm] origin-top-left scale-[0.139] sm:scale-[0.176]">
-                  <CVDocument data={{ ...TEMPLATE_SAMPLE, settings: { ...TEMPLATE_SAMPLE.settings, templateId: id } }} />
+          {layouts.map((layout) => {
+            const { id, name, description } = layout;
+            return (
+              <div key={id} className="relative flex flex-col gap-2 rounded-lg border p-2"
+                style={{ borderColor: selected === id ? C.accent : C.line, background: selected === id ? C.accentSoft : "#fff" }}
+              >
+                <div aria-hidden="true" inert className="relative mx-auto aspect-[210/297] w-[112px] overflow-hidden border border-stone-200 bg-white sm:w-[142px]">
+                  <div className="absolute top-0 left-0 w-[210mm] p-[13mm_15mm] origin-top-left scale-[0.139] sm:scale-[0.176]">
+                    <CVDocument design={layout} data={{ ...TEMPLATE_SAMPLE, settings: { ...TEMPLATE_SAMPLE.settings, templateId: id } }} />
+                  </div>
                 </div>
+                <div className="text-sm font-semibold text-stone-900">{name}</div>
+                <p className="text-xs leading-snug text-stone-600">{description}</p>
+                {id === current && (
+                  <span className="mt-auto flex items-center gap-1 text-xs font-semibold" style={{ color: C.accent }}>
+                    <Check size={12} /> Current
+                  </span>
+                )}
+                <button type="button" aria-label={`${name}${id === current ? ", current template" : ""}. ${description}`}
+                  aria-pressed={selected === id} onClick={() => setSelected(id)}
+                  className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2"
+                  style={{ outlineColor: C.accent }}
+                />
               </div>
-              <div className="text-sm font-semibold text-stone-900">{name}</div>
-              <p className="text-xs leading-snug text-stone-600">{description}</p>
-              {id === current && (
-                <span className="mt-auto flex items-center gap-1 text-xs font-semibold" style={{ color: C.accent }}>
-                  <Check size={12} /> Current
-                </span>
-              )}
-              <button type="button" aria-label={`${name}${id === current ? ", current template" : ""}. ${description}`}
-                aria-pressed={selected === id} onClick={() => setSelected(id)}
-                className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2"
-                style={{ outlineColor: C.accent }}
-              />
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-stone-200 px-4 py-3">
@@ -1560,6 +1000,9 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
   const [data, setData] = useState(() => normalizeCV(DEFAULT_DATA));
   const [activeTemplate, setActiveTemplate] = useState(null);
   const activeId = activeTemplate?.id;
+  const layoutsQuery = useLayouts(api);
+  const layouts = layoutsQuery.data?.layouts ?? CV_TEMPLATES;
+  const design = layouts.find(({ id }) => id === data.settings.templateId);
   const [linkedId, setLinkedId] = useState(() => new URLSearchParams(window.location.search).get("cv"));
   const [dirty, setDirty] = useState(false);
   const [persistent, setPersistent] = useState(true);
@@ -1636,8 +1079,8 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
 
   const bootedRef = useRef(false);
   useEffect(() => {
-    if (currentError?.unauthorized) onSignOut();
-  }, [currentError, onSignOut]);
+    if (currentError?.unauthorized || layoutsQuery.error?.unauthorized) onSignOut();
+  }, [currentError, layoutsQuery.error, onSignOut]);
 
   const unreadableCurrent = !ready && ws?.activeId && !ws.active;
   useEffect(() => {
@@ -1646,11 +1089,11 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
     bootedRef.current = true;
 
     const seed = normalizeCV(EMPTY_DATA);
-    const requestedId = linkedId || ws.active?.id;
-    const openingDocument = requestedId
-      ? readTemplate(requestedId)
-      : createRemote({ name: "Untitled CV", data: seed, makeActive: true })
-        .then((meta) => ({ ...meta, data: seed }));
+    const openingDocument = linkedId
+      ? readTemplate(linkedId)
+      : ws.active ? Promise.resolve(ws.active)
+        : createRemote({ name: "Untitled CV", data: seed, makeActive: true })
+        .then((meta) => ({ ...meta, data: { ...seed, settings: { ...seed.settings, templateId: meta.templateId } } }));
 
     openingDocument.then((doc) => {
       showDocument(doc);
@@ -1674,6 +1117,27 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
     setTimeout(() => setToast(null), 2600);
   }, []);
 
+  useEffect(() => {
+    if (!visible || !activeId || dirty || busy || opening) return;
+    let current = true;
+    const refresh = async () => {
+      try {
+        const doc = await readTemplate(activeId);
+        if (current && (doc.updatedAt !== activeTemplate.updatedAt || doc.name !== activeTemplate.name ||
+          doc.folderId !== activeTemplate.folderId || doc.folderName !== activeTemplate.folderName)) showDocument(doc);
+      } catch (error) {
+        if (!current) return;
+        if (error.unauthorized) onSignOut();
+        else if (error.status === 404) flash("This CV was deleted. Open another CV from the library.", "warn");
+      }
+    };
+    window.addEventListener("focus", refresh);
+    return () => {
+      current = false;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [visible, activeId, activeTemplate, dirty, busy, opening, readTemplate, showDocument, onSignOut, flash]);
+
   const updateLibrary = async (change, message, onFailure = (text) => flash(text, "warn")) => {
     try {
       await changeLibrary(change);
@@ -1693,13 +1157,30 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
     if (!activeId) return;
     setDirty(false);
     try {
-      await saveDoc({ id: activeId, data });
+      const saved = await saveDoc({ id: activeId, data, expectedUpdatedAt: activeTemplate.updatedAt });
+      setActiveTemplate((current) => current?.id === activeId ? { ...current, updatedAt: saved.updatedAt } : current);
       setPersistent(true);
       flash("Saved");
     } catch (e) {
       if (e.unauthorized) { onSignOut(); return; }
       // The dot goes back on: there are still unsaved changes in this tab.
       setDirty(true);
+      if (e.status === 409) {
+        setConfirm({
+          title: "Reload the latest CV?",
+          body: "This CV changed outside this editor. Reloading discards your unsaved edits. Cancel to keep them open.",
+          confirmLabel: "Reload CV",
+          danger: true,
+          onYes: async () => {
+            try { showDocument(await readTemplate(activeId)); }
+            catch (error) {
+              if (error.unauthorized) onSignOut();
+              else flash(error.message, "warn");
+            }
+          },
+        });
+        return;
+      }
       setPersistent(false);
       flash(
         e.status === 404
@@ -1708,7 +1189,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
         "warn",
       );
     }
-  }), [run, activeId, data, saveDoc, flash, onSignOut]);
+  }), [run, activeId, activeTemplate, data, saveDoc, flash, onSignOut, readTemplate, showDocument]);
 
   /* ---------- fit the sheet to the space it actually has ---------- */
   /* Fit used to be the constant 0.82, which is only "fit" on a wide desktop. On
@@ -1765,6 +1246,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
 
   const openTemplatePicker = (event) => {
     templateTrigger.current = event.currentTarget;
+    void layoutsQuery.refetch();
     setShowTemplatePicker(true);
   };
   const closeTemplatePicker = () => {
@@ -1827,7 +1309,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
 
   const openTemplate = (id) => {
     if (opening) return;
-    if (id === activeId) { setShowTemplates(false); return; }
+    if (id === activeId && dirty) { setShowTemplates(false); return; }
     if (!dirty) { loadInto(id); return; }
     setConfirm({
       title: "Open another CV without saving?",
@@ -1844,7 +1326,6 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
   const createTemplate = async (seed, folderId, folderName) => {
     const inherited = folderId !== undefined ? folderId : (activeTemplate?.folderId ?? null);
     const doc = normalizeCV(seed);
-    doc.settings.templateId = DEFAULT_TEMPLATE_ID;
     try {
       const meta = await createRemote({
         numberedName: true,
@@ -1852,6 +1333,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
         data: doc,
         makeActive: true,
       });
+      doc.settings.templateId = meta.templateId;
       showDocument({ ...meta, folderName: meta.folderId ? (folderName ?? activeTemplate?.folderName) : null, data: doc });
       setPersistent(true);
       flash(`Created "${meta.name}"`);
@@ -1934,6 +1416,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
         const seed = normalizeCV(EMPTY_DATA);
         try {
           const meta = await createRemote({ name: "Untitled CV", data: seed, makeActive: true });
+          seed.settings.templateId = meta.templateId;
           showDocument({ ...meta, data: seed });
           bootedRef.current = true;
         } catch (error) {
@@ -2005,7 +1488,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
       return;
     }
     const imported = normalizeCV(raw);
-    if (!isTemplateId(raw.settings?.templateId)) imported.settings.templateId = data.settings.templateId;
+    if (!layouts.some(({ id }) => id === raw.settings?.templateId)) imported.settings.templateId = data.settings.templateId;
     setData(imported);
     setDirty(true);
     setImportReport({ errors: [], warnings, ok: true });
@@ -2257,7 +1740,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
             <div className="border-b border-stone-200 px-4 py-2">
               <Btn variant="outline" size="sm" className="min-h-8" onClick={openTemplatePicker} aria-haspopup="dialog">
                 <LayoutTemplate size={15} />
-                Template: {CV_TEMPLATES.find(({ id }) => id === data.settings.templateId).name}
+                Template: {design?.name ?? "Classic"}
               </Btn>
             </div>
             {tab === "manual" ? (
@@ -2327,19 +1810,11 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
               style={{ transform: `scale(${z})`, transformOrigin: "top left", width: "210mm" }}
             >
               <div className="cv-page" ref={pageRef}>
-                <table className="print-frame">
-                  <thead><tr><td><div className="print-gutter" /></td></tr></thead>
-                  <tbody>
-                    <tr>
-                      <td>
-                        <div ref={contentRef}>
-                          <CVDocument data={data} flowSidebarInPrint={!sheetH || pageCount > 1} />
-                        </div>
-                      </td>
-                    </tr>
-                  </tbody>
-                  <tfoot><tr><td><div className="print-gutter" /></td></tr></tfoot>
-                </table>
+                <PrintFrame>
+                  <div ref={contentRef}>
+                    <CVDocument data={data} design={design} flowSidebarInPrint={!sheetH || pageCount > 1} />
+                  </div>
+                </PrintFrame>
                 {pageGuides.map((i) => (
                   <div
                     key={i}
@@ -2486,7 +1961,7 @@ export default function CVBuilder({ api, authEmail = "", onManageUsers, onSignOu
 
       {/* ---------- JSON guide ---------- */}
       {showTemplatePicker && (
-        <TemplatePicker current={data.settings.templateId} onApply={applyTemplate} onClose={closeTemplatePicker} />
+        <TemplatePicker layouts={layouts} current={data.settings.templateId} onApply={applyTemplate} onClose={closeTemplatePicker} />
       )}
 
       <Modal open={showGuide} title="CV JSON format" onClose={() => setShowGuide(false)} wide>

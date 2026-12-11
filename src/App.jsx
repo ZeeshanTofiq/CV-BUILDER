@@ -92,6 +92,13 @@ export default function App() {
   const signingOut = useRef(false);
 
   const signedIn = useCallback((account) => {
+    if (window.location.pathname === "/login") {
+      const next = new URLSearchParams(window.location.search).get("next");
+      if (next?.startsWith("/api/oauth-authorize?")) {
+        window.location.replace(next);
+        return;
+      }
+    }
     setSession({ account, api: accountApi(account.id), cache: createAccountCache() });
     setChecking(false);
     const destination = requestedPath(account.role === "admin");

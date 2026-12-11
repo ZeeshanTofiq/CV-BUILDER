@@ -4,6 +4,9 @@
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/login", "destination": "/index.html" },
-    { "source": "/manage-users", "destination": "/index.html" }
+    { "source": "/manage-users", "destination": "/index.html" },
+    { "source": "/render-cv", "destination": "/index.html" },
+    { "source": "/.well-known/oauth-authorization-server", "destination": "/api/oauth-metadata" },
+    { "source": "/.well-known/jwks.json", "destination": "/api/oauth-metadata?keys=1" }
   ]
 }

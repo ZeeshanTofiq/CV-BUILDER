@@ -33,6 +33,11 @@
   color: var(--ink);
 }
 
+.cv-root.cv-custom-accent .cv-name,
+.cv-root.cv-custom-accent .cv-sec-title {
+  color: var(--cv-custom-accent);
+}
+
 /* Executive leads with a formal masthead, summary, and role-first career history. */
 .cv-root.cv-executive {
   --ink: #292522;

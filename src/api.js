@@ -64,7 +64,10 @@ export function accountApi(accountId) {
     createAccount: (account) => request("/api/users", json("POST", account)),
     resetPassword: (id, password) =>
       request(`/api/users?id=${encodeURIComponent(id)}`, json("PATCH", { password })),
+    updateAccount: (id, changes) =>
+      request(`/api/users?id=${encodeURIComponent(id)}`, json("PATCH", changes)),
     fetchCurrent: () => request("/api/workspace?current=1"),
+    fetchLayouts: (signal) => request("/api/layouts", { signal }),
     fetchFolder: (id, signal) =>
       request(`/api/workspace?folder=${encodeURIComponent(id ?? "")}`, { signal }),
     searchLibrary: (term, signal) =>

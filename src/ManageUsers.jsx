@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Eye, EyeOff, KeyRound, Plus, Search, Users, WandSparkles } from "lucide-react";
+import { ArrowLeft, Copy, Eye, EyeOff, KeyRound, Pencil, Plus, Search, Users, WandSparkles } from "lucide-react";
 import { Btn, Field, inputCls, Modal, Select, Text } from "./ui.jsx";
 
 const accountsKey = ["accounts"];
@@ -149,9 +149,70 @@ function AccountDialog({ api, account, currentId, onClose, onCreated, onSignOut,
   );
 }
 
+function EditAccountDialog({ api, account, currentId, onClose, onSaved, onSignOut }) {
+  const [name, setName] = useState(account.name ?? "");
+  const [email, setEmail] = useState(account.email);
+  const [role, setRole] = useState(account.role);
+  const [disabled, setDisabled] = useState(account.disabledAt != null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isSelf = account.id === currentId;
+
+  const changes = {};
+  if (name.trim() !== (account.name ?? "")) changes.name = name;
+  if (email.trim() !== account.email) changes.email = email;
+  if (!isSelf && role !== account.role) changes.role = role;
+  if (!isSelf && disabled !== (account.disabledAt != null)) changes.disabled = disabled;
+
+  const save = async (event) => {
+    event.preventDefault();
+    if (busy || !Object.keys(changes).length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await api.updateAccount(account.id, changes);
+      onSaved(updated);
+      onClose();
+    } catch (problem) {
+      if (problem.unauthorized) onSignOut();
+      else setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open title="Edit user" onClose={() => { if (!busy) onClose(); }}>
+      <form onSubmit={save}>
+        <Field label="Name"><Text value={name} maxLength={100} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="Email"><Text type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        <Field label="Role">
+          <Select disabled={isSelf} value={role} onChange={(e) => setRole(e.target.value)}>
+            <option value="user">User</option>
+            <option value="admin">Administrator</option>
+          </Select>
+        </Field>
+        <Field label="Account status" hint="Deactivating revokes access and preserves saved CVs.">
+          <Select disabled={isSelf} value={disabled ? "disabled" : "active"} onChange={(e) => setDisabled(e.target.value === "disabled")}>
+            <option value="active">Active</option>
+            <option value="disabled">Deactivated</option>
+          </Select>
+        </Field>
+        {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Btn type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Btn>
+          <Btn type="submit" variant={changes.disabled ? "danger" : "primary"} loading={busy} disabled={!Object.keys(changes).length}>
+            {changes.disabled ? "Deactivate user" : "Save changes"}
+          </Btn>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: accountsKey, queryFn: ({ signal }) => api.fetchAccounts(signal) });
+  const query = useQuery({ queryKey: accountsKey, queryFn: ({ signal }) => api.fetchAccounts(signal), staleTime: 0, refetchOnWindowFocus: true });
   const [term, setTerm] = useState("");
   const [role, setRole] = useState("all");
   const [sort, setSort] = useState("newest");
@@ -174,10 +235,10 @@ export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
     ? (a.name || a.email).localeCompare(b.name || b.email)
     : Number(b.createdAt) - Number(a.createdAt));
 
-  const showDialog = (event, account = null) => {
+  const showDialog = (event, account = null, edit = false) => {
     trigger.current = event.currentTarget;
     setNotice("");
-    setDialog({ account });
+    setDialog({ account, edit });
   };
 
   const closeDialog = () => {
@@ -193,7 +254,7 @@ export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
       ? { users: [...previous.users.filter((account) => account.id !== created.id), created] }
       : previous);
     void queryClient.invalidateQueries({ queryKey: accountsKey });
-    setNotice(`Created account for ${created.email}.`);
+    setNotice(dialog?.edit ? `Updated ${created.email}.` : `Created account for ${created.email}.`);
   };
 
   return (
@@ -259,7 +320,7 @@ export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
                       <th scope="col" className="px-3 py-2 sm:px-4">User</th>
                       <th scope="col" className="hidden w-32 px-2 py-2 sm:table-cell">Role</th>
                       <th scope="col" className="hidden w-40 px-2 py-2 md:table-cell">Created</th>
-                      <th scope="col" className="w-12 px-2 py-2 sm:w-44 sm:px-4"><span className="sr-only">Actions</span></th>
+                      <th scope="col" className="w-24 px-2 py-2 sm:w-44 sm:px-4"><span className="sr-only">Actions</span></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-stone-200">
@@ -271,13 +332,18 @@ export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
                             {account.email}{account.id === currentId && <span className="ml-1 text-xs text-stone-600">(you)</span>}
                           </p>
                           <p className="mt-0.5 text-xs text-stone-600 sm:hidden">{roleLabel(account.role)}</p>
+                          {account.disabledAt != null && <p className="mt-0.5 text-xs text-stone-600">Deactivated</p>}
                         </td>
                         <td className="hidden px-2 py-3 text-xs text-stone-700 sm:table-cell">{roleLabel(account.role)}</td>
                         <td className="hidden px-2 py-3 text-xs text-stone-700 md:table-cell">{date.format(Number(account.createdAt))}</td>
                         <td className="px-2 py-3 text-right sm:px-4">
                           <Btn type="button" variant="outline" size="icon" className="h-8 min-w-8 sm:px-2"
                             onClick={(e) => showDialog(e, account)} aria-label={`Change password for ${account.email}`} title="Change password">
-                            <KeyRound size={14} /> <span className="hidden text-xs sm:inline">Change password</span>
+                            <KeyRound size={14} />
+                          </Btn>
+                          <Btn type="button" variant="outline" size="icon" className="ml-1 h-8 min-w-8 sm:px-2"
+                            onClick={(e) => showDialog(e, account, true)} aria-label={`Edit ${account.email}`} title="Edit user">
+                            <Pencil size={14} /> <span className="hidden text-xs sm:inline">Edit</span>
                           </Btn>
                         </td>
                       </tr>
@@ -289,7 +355,11 @@ export default function ManageUsers({ api, currentId, onBack, onSignOut }) {
           </section>
         </main>
       </div>
-      {dialog && (
+      {dialog?.edit && (
+        <EditAccountDialog api={api} account={dialog.account} currentId={currentId} onClose={closeDialog}
+          onSaved={rememberAccount} onSignOut={onSignOut} />
+      )}
+      {dialog && !dialog.edit && (
         <AccountDialog api={api} account={dialog.account} currentId={currentId} onClose={closeDialog}
           onCreated={rememberAccount} onSignOut={onSignOut} onNotice={setNotice} />
       )}

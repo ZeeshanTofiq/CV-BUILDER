@@ -1,5 +1,6 @@
 import { requireSession } from "./_lib/auth.js";
-import { loadCurrent, loadFolder, loadIndex, loadTemplate, saveStructure, searchLibrary, updateLibrary, validateLibraryChange, validateStructure } from "./_lib/db.js";
+import { loadCurrent, loadFolder, loadIndex, loadTemplate, saveStructure, searchLibrary, validateStructure } from "./_lib/db.js";
+import { AppError, changeLibrary } from "./_lib/cv-service.js";
 
 /* GET ?current=1 opens the selected CV. GET ?folder=ID lists only direct
    children, with an empty ID for the root. PATCH changes one library item.
@@ -52,12 +53,7 @@ export default async function handler(req, res) {
 
     if (req.method === "PATCH") {
       const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-      const problem = validateLibraryChange(body);
-      if (problem) return res.status(400).json({ error: problem });
-      if (!(await updateLibrary(userId, body))) {
-        return res.status(404).json({ error: "The CV or folder could not be found." });
-      }
-      return res.status(200).json({ ok: true });
+      return res.status(200).json(await changeLibrary(userId, body));
     }
 
     if (req.method === "PUT") {
@@ -71,6 +67,7 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "GET, PUT, PATCH");
     return res.status(405).json({ error: "Method not allowed." });
   } catch (error) {
+    if (error instanceof AppError) return res.status(error.status).json({ error: error.message });
     // Logged in full for the Vercel dashboard, summarised for the client: the
     // message can carry connection details that should not reach a browser.
     console.error("[workspace]", req.method, error.code ?? error.name);

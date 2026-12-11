@@ -44,6 +44,12 @@ export default function vercelDev() {
         const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
 
         try {
+          if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/jwks.json") {
+            const keys = url.pathname.endsWith("/jwks.json");
+            url.pathname = "/api/oauth-metadata";
+            url.search = keys ? "?keys=1" : "";
+            return await handleApi({ server, root, req, res, url });
+          }
           if (url.pathname === `/${API_DIR}` || url.pathname.startsWith(`/${API_DIR}/`)) {
             return await handleApi({ server, root, req, res, url });
           }

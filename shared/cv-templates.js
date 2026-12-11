@@ -11,3 +11,5 @@ export const CV_TEMPLATES = [
 ];
 
 export const isTemplateId = (value) => CV_TEMPLATES.some(({ id }) => id === value);
+export const isCustomLayoutId = (value) => typeof value === "string" && /^custom-[0-9a-f]{32}$/.test(value);
+export const isLayoutId = (value) => isTemplateId(value) || isCustomLayoutId(value);

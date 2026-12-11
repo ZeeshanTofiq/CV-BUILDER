@@ -27,6 +27,7 @@ export function useLibraryFolder(api, id, enabled = true) {
   return useQuery({
     queryKey: keys.folder(id),
     enabled,
+    staleTime: 0,
     queryFn: ({ signal }) => api.fetchFolder(id, signal),
   });
 }
@@ -36,6 +37,16 @@ export function useLibrarySearch(api, term) {
     queryKey: keys.search(term),
     queryFn: ({ signal }) => api.searchLibrary(term, signal),
     enabled: Boolean(term),
+    staleTime: 0,
+  });
+}
+
+export function useLayouts(api) {
+  return useQuery({
+    queryKey: ["cv-layouts"],
+    queryFn: ({ signal }) => api.fetchLayouts(signal),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -46,7 +57,7 @@ export function useWorkspaceActions(api) {
   };
 
   const readTemplate = useCallback(
-    (id) => qc.fetchQuery({ queryKey: keys.template(id), queryFn: () => api.fetchTemplate(id) }),
+    (id) => qc.fetchQuery({ queryKey: keys.template(id), queryFn: () => api.fetchTemplate(id), staleTime: 0 }),
     [api, qc],
   );
 
@@ -68,7 +79,7 @@ export function useWorkspaceActions(api) {
   });
 
   const saveDoc = useMutation({
-    mutationFn: ({ id, data }) => api.saveTemplate(id, { data }),
+    mutationFn: ({ id, data, expectedUpdatedAt }) => api.saveTemplate(id, { data, expectedUpdatedAt }),
     onSuccess: (res, vars) => {
       qc.setQueryData(keys.template(vars.id), (prev) =>
         prev && { ...prev, data: vars.data, updatedAt: res.updatedAt },
@@ -80,7 +91,7 @@ export function useWorkspaceActions(api) {
   const create = useMutation({
     mutationFn: api.createTemplate,
     onSuccess: (meta, vars) => {
-      const doc = { ...meta, data: vars.data };
+      const doc = { ...meta, data: { ...vars.data, settings: { ...vars.data.settings, templateId: meta.templateId } } };
       qc.setQueryData(keys.template(meta.id), doc);
       if (vars.makeActive) rememberTemplate(doc);
       refreshLibrary();
