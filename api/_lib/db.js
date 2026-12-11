@@ -147,6 +147,15 @@ const SCHEMA = [
      used_at INTEGER
    )`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_codes_expiry ON oauth_codes(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS oauth_clients (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     redirect_uris TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     auth_method TEXT NOT NULL,
+     secret_hash TEXT,
+     created_at INTEGER NOT NULL
+   )`,
 ];
 
 /* Cached per warm lambda, and the cache is dropped on failure so a cold start
@@ -273,6 +282,30 @@ export async function issueOAuthCode(code) {
     },
   ], "write");
   return Boolean(inserted.rowsAffected);
+}
+
+export async function registerOAuthClient(client) {
+  await ensureSchema();
+  await db().execute({
+    sql: `INSERT INTO oauth_clients (id, name, redirect_uris, scope, auth_method, secret_hash, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    args: [client.id, client.name, JSON.stringify(client.redirectUris), client.scopes.join(" "),
+      client.authMethod, client.secretHash, client.createdAt],
+  });
+}
+
+export async function loadOAuthClient(id) {
+  await ensureSchema();
+  const result = await db().execute({
+    sql: "SELECT id, name, redirect_uris, scope, auth_method, secret_hash FROM oauth_clients WHERE id = ?",
+    args: [id],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id, name: row.name, redirectUris: JSON.parse(row.redirect_uris), scopes: row.scope.split(" "),
+    authMethod: row.auth_method, secretHash: row.secret_hash, dynamic: true,
+  };
 }
 
 export async function consumeOAuthCode({ hash, clientId, redirectUri, resource, challenge }) {

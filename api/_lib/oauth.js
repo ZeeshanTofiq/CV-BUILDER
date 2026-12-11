@@ -1,4 +1,5 @@
 import { createHash, createPrivateKey, createPublicKey, timingSafeEqual } from "node:crypto";
+import { loadOAuthClient } from "./db.js";
 
 export const oauthScopes = {
   "cv:read": "Read and export your CVs",
@@ -8,6 +9,16 @@ export const oauthScopes = {
 };
 
 const validScopes = Object.keys(oauthScopes);
+export const dynamicScopes = ["cv:read", "cv:write"];
+export const clientAuthMethods = ["none", "client_secret_basic", "client_secret_post"];
+const dynamicId = /^mcp-dcr-[A-Za-z0-9_-]{32}$/;
+
+class OAuthConfigurationError extends Error {
+  constructor(setting) {
+    super("Invalid OAuth configuration.");
+    this.code = `INVALID_${setting}`;
+  }
+}
 
 export class OAuthError extends Error {
   constructor(code, message, status = 400) {
@@ -25,28 +36,51 @@ function httpsUrl(raw) {
   return url;
 }
 
-function callbackUrl(raw) {
+function isLoopback(url) {
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+export function callbackUrl(raw) {
   if (typeof raw !== "string" || raw.length > 2048) throw new Error("Invalid OAuth callback URL.");
   const url = new URL(raw);
-  const loopback = url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
-  if (!(url.protocol === "https:" || loopback) || url.hash || url.username || url.password) {
+  if (!(url.protocol === "https:" || isLoopback(url)) || url.hash || url.username || url.password) {
     throw new Error("OAuth callbacks must use HTTPS or a loopback IP.");
   }
   return raw;
 }
 
-export function oauthConfig() {
-  const issuerUrl = httpsUrl(process.env.CV_OAUTH_ISSUER);
-  const resourceUrl = httpsUrl(process.env.CV_OAUTH_RESOURCE_URL);
-  if (issuerUrl.pathname !== "/" || resourceUrl.pathname !== "/mcp" || resourceUrl.href.length > 2048) {
-    throw new Error("The issuer must be a site origin and the resource must end in /mcp.");
+export function matchesRedirect(client, candidate) {
+  if (client.redirectUris.includes(candidate)) return true;
+  if (!client.dynamic || typeof candidate !== "string") return false;
+  try {
+    const requested = new URL(callbackUrl(candidate));
+    if (!isLoopback(requested)) return false;
+    requested.port = "";
+    return client.redirectUris.some((uri) => {
+      const registered = new URL(uri);
+      registered.port = "";
+      return registered.href === requested.href;
+    });
+  } catch {
+    return false;
   }
-  const parsed = JSON.parse(process.env.CV_OAUTH_CLIENTS);
-  if (!Array.isArray(parsed) || !parsed.length) throw new Error("Configure at least one OAuth client.");
+}
+
+function configuredUrl(setting, pathname) {
+  try {
+    const url = httpsUrl(process.env[setting]);
+    if (url.pathname === pathname && url.href.length <= 2048) return url;
+  } catch { /* URL parsing errors can contain the configured value. */ }
+  throw new OAuthConfigurationError(setting);
+}
+
+function registeredClients() {
+  const parsed = JSON.parse(process.env.CV_OAUTH_CLIENTS ?? "[]");
+  if (!Array.isArray(parsed)) throw new Error("Configure OAuth clients as an array.");
   const clients = new Map();
   for (const client of parsed) {
     const { id, name, redirectUris, scopes = ["cv:read"], secret } = client;
-    if (typeof id !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(id) || clients.has(id) ||
+    if (typeof id !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(id) || dynamicId.test(id) || clients.has(id) ||
         typeof name !== "string" || !name.trim() || name.length > 100 ||
         !Array.isArray(redirectUris) || !redirectUris.length || !Array.isArray(scopes) ||
         !scopes.length || scopes.some((scope) => !validScopes.includes(scope)) ||
@@ -55,15 +89,35 @@ export function oauthConfig() {
     }
     clients.set(id, { id, name, redirectUris: redirectUris.map(callbackUrl), scopes, secret });
   }
-  return { issuer: process.env.CV_OAUTH_ISSUER, origin: issuerUrl.origin, resource: resourceUrl.href, clients };
+  return clients;
+}
+
+export function oauthConfig() {
+  const issuerUrl = configuredUrl("CV_OAUTH_ISSUER", "/");
+  const resourceUrl = configuredUrl("CV_OAUTH_RESOURCE_URL", "/mcp");
+  try {
+    return { issuer: process.env.CV_OAUTH_ISSUER, origin: issuerUrl.origin, resource: resourceUrl.href, clients: registeredClients() };
+  } catch {
+    throw new OAuthConfigurationError("CV_OAUTH_CLIENTS");
+  }
 }
 
 export const digest = (value) => createHash("sha256").update(value).digest("base64url");
 
+export async function getOAuthClient(config, id) {
+  if (typeof id !== "string") return null;
+  return config.clients.get(id) ?? (dynamicId.test(id) ? await loadOAuthClient(id) : null);
+}
+
 export function signingKeys() {
-  const privateKey = createPrivateKey(process.env.CV_OAUTH_PRIVATE_KEY?.replaceAll("\\n", "\n") ?? "");
+  let privateKey;
+  try {
+    privateKey = createPrivateKey(process.env.CV_OAUTH_PRIVATE_KEY?.replaceAll("\\n", "\n") ?? "");
+  } catch {
+    throw new OAuthConfigurationError("CV_OAUTH_PRIVATE_KEY");
+  }
   if (privateKey.asymmetricKeyType !== "rsa" || privateKey.asymmetricKeyDetails.modulusLength < 2048) {
-    throw new Error("Use an RSA private key of at least 2048 bits.");
+    throw new OAuthConfigurationError("CV_OAUTH_PRIVATE_KEY");
   }
   const jwk = createPublicKey(privateKey).export({ format: "jwk" });
   const kid = digest(`${jwk.n}.${jwk.e}`);
@@ -89,7 +143,7 @@ export function checkedParameters(pairs) {
   return fields;
 }
 
-export function authenticateClient(config, params, authorization) {
+export async function authenticateClient(config, params, authorization) {
   let id = params.client_id;
   let supplied = params.client_secret;
   if (authorization) {
@@ -108,11 +162,15 @@ export function authenticateClient(config, params, authorization) {
       throw new OAuthError("invalid_client", "Invalid client credentials.", 401);
     }
   }
-  const client = config.clients.get(id);
-  const validSecret = client?.secret
-    ? typeof supplied === "string" && timingSafeEqual(Buffer.from(digest(supplied)), Buffer.from(digest(client.secret)))
+  const client = await getOAuthClient(config, id);
+  const mode = authorization ? "client_secret_basic" : supplied !== undefined ? "client_secret_post" : "none";
+  const expectedHash = client?.secretHash ?? (client?.secret ? digest(client.secret) : null);
+  const validSecret = expectedHash
+    ? typeof supplied === "string" && timingSafeEqual(Buffer.from(digest(supplied)), Buffer.from(expectedHash))
     : supplied === undefined;
-  if (!client || !validSecret) throw new OAuthError("invalid_client", "Invalid client credentials.", 401);
+  if (!client || !validSecret || (client.dynamic && client.authMethod !== mode)) {
+    throw new OAuthError("invalid_client", "Invalid client credentials.", 401);
+  }
   return client;
 }
 

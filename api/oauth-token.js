@@ -1,6 +1,6 @@
 import { SignJWT } from "jose";
 import { consumeOAuthCode, findSessionUser } from "./_lib/db.js";
-import { allowsScope, authenticateClient, digest, formParameters, OAuthError, oauthConfig, oauthError, signingKeys } from "./_lib/oauth.js";
+import { allowsScope, authenticateClient, digest, formParameters, matchesRedirect, OAuthError, oauthConfig, oauthError, signingKeys } from "./_lib/oauth.js";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -12,11 +12,11 @@ export default async function handler(req, res) {
   try {
     const config = oauthConfig();
     const input = formParameters(req);
-    const client = authenticateClient(config, input, req.headers.authorization);
+    const client = await authenticateClient(config, input, req.headers.authorization);
     if (input.grant_type !== "authorization_code") throw new OAuthError("unsupported_grant_type", "Use authorization_code.");
     if (input.resource !== config.resource) throw new OAuthError("invalid_target", "Use the configured MCP resource URL.");
     if (!/^[\w-]{43}$/.test(input.code ?? "") || !/^[A-Za-z0-9._~-]{43,128}$/.test(input.code_verifier ?? "") ||
-        !client.redirectUris.includes(input.redirect_uri)) {
+        !matchesRedirect(client, input.redirect_uri)) {
       throw new OAuthError("invalid_grant", "The authorization code or its parameters are invalid.");
     }
     const keys = signingKeys();

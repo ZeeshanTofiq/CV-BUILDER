@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import { getSession } from "./_lib/auth.js";
 import { issueOAuthCode } from "./_lib/db.js";
-import { allowsScope, checkedParameters, digest, formParameters, OAuthError, oauthConfig, oauthError, oauthScopes } from "./_lib/oauth.js";
+import { allowsScope, checkedParameters, digest, formParameters, getOAuthClient, matchesRedirect, OAuthError, oauthConfig, oauthError, oauthScopes } from "./_lib/oauth.js";
 
 const route = "/api/oauth-authorize";
 const purpose = "cv-builder-mcp-consent";
@@ -25,9 +25,8 @@ function clientResponse(res, config, request, fields) {
   return redirect(res, url);
 }
 
-function parseRequest(config, input) {
-  const client = config.clients.get(input.client_id);
-  if (!client || !client.redirectUris.includes(input.redirect_uri)) {
+function parseRequest(client, input) {
+  if (!client || !matchesRedirect(client, input.redirect_uri)) {
     throw new OAuthError("invalid_request", "This OAuth client or callback URL is not registered.");
   }
   const scope = [...new Set((input.scope ?? "cv:read").split(/\s+/).filter(Boolean))];
@@ -51,7 +50,7 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
 
-function consentPage(res, client, email, ticket, scopes) {
+function consentPage(res, client, email, ticket, scopes, callback) {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   return res.status(200).send(`<!doctype html>
@@ -73,6 +72,7 @@ button:focus-visible{outline:2px solid #0f4c4c;outline-offset:3px}
 <h1>Connect ${escapeHtml(client.name)}</h1>
 <p>Signed in to CV Builder as <strong>${escapeHtml(email)}</strong>. This client is requesting permission to:</p>
 <ul>${scopes.map((scope) => `<li>${escapeHtml(oauthScopes[scope])}</li>`).join("")}</ul>
+<p>After approval, the browser returns to <strong>${escapeHtml(new URL(callback).origin)}</strong>.</p>
 <form method="post" action="${route}">
 <input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
 <button type="submit" name="decision" value="deny">Cancel</button>
@@ -82,8 +82,8 @@ button:focus-visible{outline:2px solid #0f4c4c;outline-offset:3px}
 
 async function showConsent(req, res, config) {
   const inputs = checkedParameters(new URL(req.url, config.origin).searchParams);
-  const request = parseRequest(config, inputs);
-  const client = config.clients.get(request.client_id);
+  const client = await getOAuthClient(config, inputs.client_id);
+  const request = parseRequest(client, inputs);
   const problem = validateRequest(config, request, client);
   if (problem) return clientResponse(res, config, request, { error: problem });
   const session = await getSession(req);
@@ -99,7 +99,7 @@ async function showConsent(req, res, config) {
     .setProtectedHeader({ alg: "HS256" }).setIssuer(config.issuer).setAudience(purpose)
     .setSubject(session.user.id).setJti(crypto.randomUUID()).setExpirationTime("5m")
     .sign(consentKey());
-  return consentPage(res, client, session.user.email, ticket, request.scope);
+  return consentPage(res, client, session.user.email, ticket, request.scope, request.redirect_uri);
 }
 
 async function submitConsent(req, res, config) {
@@ -115,8 +115,8 @@ async function submitConsent(req, res, config) {
   }
   const session = await getSession(req);
   const { request } = claims;
-  const client = config.clients.get(request.client_id);
-  if (!client || !client.redirectUris.includes(request.redirect_uri)) throw new OAuthError("invalid_request", "The client registration changed.");
+  const client = await getOAuthClient(config, request.client_id);
+  if (!client || !matchesRedirect(client, request.redirect_uri)) throw new OAuthError("invalid_request", "The client registration changed.");
   if (!session || claims.sub !== session.user.id || claims.sid !== session.id || decision !== "approve") {
     return clientResponse(res, config, request, { error: "access_denied" });
   }
