@@ -38,6 +38,6 @@ export default async function handler(req, res) {
       .setIssuedAt().setExpirationTime(`${lifetime}s`).setJti(crypto.randomUUID()).sign(keys.privateKey);
     return res.status(200).json({ access_token: token, token_type: "Bearer", expires_in: lifetime, scope: grant.scope });
   } catch (error) {
-    return oauthError(res, error);
+    return oauthError(res, error, "token");
   }
 }

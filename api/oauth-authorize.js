@@ -18,6 +18,7 @@ function redirect(res, url) {
 }
 
 function clientResponse(res, config, request, fields) {
+  if (fields.error) console.warn("[oauth]", "authorize", fields.error);
   const url = new URL(request.redirect_uri);
   for (const [name, value] of Object.entries({ ...fields, state: request.state, iss: config.issuer })) {
     if (value !== undefined) url.searchParams.set(name, value);
@@ -51,9 +52,16 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
 })[char]);
 
 function consentPage(res, client, email, ticket, scopes, callback) {
+  const callbackOrigin = new URL(callback).origin;
+  if (!/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.test(callbackOrigin)) {
+    throw new OAuthError("invalid_request", "The registered callback has an invalid host.");
+  }
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
-  return res.status(200).send(`<!doctype html>
+  // Keep the same-origin POST's Origin header without sending the consent URL.
+  res.setHeader("Referrer-Policy", "strict-origin");
+  // Some browsers also apply form-action to the POST's redirect.
+  res.setHeader("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${callbackOrigin}; base-uri 'none'; frame-ancestors 'none'`);
+  return res.status(200).end(`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -72,7 +80,7 @@ button:focus-visible{outline:2px solid #0f4c4c;outline-offset:3px}
 <h1>Connect ${escapeHtml(client.name)}</h1>
 <p>Signed in to CV Builder as <strong>${escapeHtml(email)}</strong>. This client is requesting permission to:</p>
 <ul>${scopes.map((scope) => `<li>${escapeHtml(oauthScopes[scope])}</li>`).join("")}</ul>
-<p>After approval, the browser returns to <strong>${escapeHtml(new URL(callback).origin)}</strong>.</p>
+<p>After approval, the browser returns to <strong>${escapeHtml(callbackOrigin)}</strong>.</p>
 <form method="post" action="${route}">
 <input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
 <button type="submit" name="decision" value="deny">Cancel</button>
@@ -144,6 +152,6 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "GET, POST");
     return res.status(405).json({ error: "invalid_request" });
   } catch (error) {
-    return oauthError(res, error);
+    return oauthError(res, error, "authorize");
   }
 }

@@ -72,6 +72,6 @@ export default async function handler(req, res) {
       scope: fields.scopes.join(" "),
     });
   } catch (error) {
-    return oauthError(res, error);
+    return oauthError(res, error, "register");
   }
 }

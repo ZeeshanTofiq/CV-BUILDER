@@ -178,11 +178,12 @@ export function allowsScope(client, user, scope) {
   return client.scopes.includes(scope) && (!scope.startsWith("users:") || user.role === "admin");
 }
 
-export function oauthError(res, err) {
+export function oauthError(res, err, stage = "metadata") {
   if (err instanceof OAuthError) {
+    console.warn("[oauth]", stage, err.code);
     if (err.status === 401) res.setHeader("WWW-Authenticate", 'Basic realm="CV Builder OAuth"');
     return res.status(err.status).json({ error: err.code, error_description: err.message });
   }
-  console.error("[oauth]", err.code ?? err.name);
+  console.error("[oauth]", stage, err.code ?? err.name);
   return res.status(503).json({ error: "temporarily_unavailable" });
 }
