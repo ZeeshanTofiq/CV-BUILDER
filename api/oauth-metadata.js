@@ -1,4 +1,4 @@
-import { clientAuthMethods, oauthConfig, oauthError, oauthScopes, signingKeys } from "./_lib/oauth.js";
+import { clientAuthMethods, dynamicScopes, oauthConfig, oauthError, signingKeys } from "./_lib/oauth.js";
 
 export default function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -20,7 +20,7 @@ export default function handler(req, res) {
       grant_types_supported: ["authorization_code"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: clientAuthMethods,
-      scopes_supported: Object.keys(oauthScopes),
+      scopes_supported: dynamicScopes,
     });
   } catch (error) {
     return oauthError(res, error);

@@ -30,7 +30,9 @@ function parseRequest(client, input) {
   if (!client || !matchesRedirect(client, input.redirect_uri)) {
     throw new OAuthError("invalid_request", "This OAuth client or callback URL is not registered.");
   }
-  const scope = [...new Set((input.scope ?? "cv:read").split(/\s+/).filter(Boolean))];
+  const requestedScopes = [...new Set((input.scope?.trim() || "cv:read").split(/\s+/))];
+  // Automatic registrations may request scopes from an older discovery response.
+  const scope = client.dynamic ? requestedScopes.filter((requested) => client.scopes.includes(requested)) : requestedScopes;
   return {
     client_id: client.id, redirect_uri: input.redirect_uri, state: input.state, resource: input.resource,
     challenge: input.code_challenge, method: input.code_challenge_method, type: input.response_type, scope,
