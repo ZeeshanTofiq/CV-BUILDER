@@ -224,7 +224,7 @@ const Section = ({ title, kind, children }) => (
   </section>
 );
 
-function SkillsBlock({ rows, style, grouped }) {
+function SkillsBlock({ rows, style, grouped, inSidebar }) {
   const label = (s) => (
     <>
       <strong><Md text={s.category} /></strong>
@@ -238,9 +238,9 @@ function SkillsBlock({ rows, style, grouped }) {
   if (style === "inline") {
     return rows.map((s) => <div key={s.id} className="cv-skill-line">{label(s)}</div>);
   }
-  if (style === "columns" && grouped) {
+  if (inSidebar || (style === "columns" && grouped)) {
     return (
-      <dl className="cv-skill-groups">
+      <dl className={style === "ruled" ? "cv-skill-groups cv-skill-groups--ruled" : "cv-skill-groups"}>
         {rows.map((s) => (
           <div key={s.id} className="cv-skill-line">
             <dt><strong><Md text={s.category} /></strong></dt>
@@ -272,6 +272,9 @@ const DOCUMENT_LAYOUTS = {
   editorial: { intro: ["summary"], main: ["projects", "experience", "ai", "skills", "education"], columns: true },
   technical: { intro: ["summary", "skills"], main: ["projects", "ai", "experience", "education"], groupSkills: true },
   professional: { main: ["summary", "experience", "projects", "ai"], sidebar: ["skills", "education"], splitContact: true },
+  meridian: { main: ["summary", "experience", "skills", "projects", "education", "ai"], roleFirst: true },
+  studio: { main: ["summary", "projects", "experience", "ai"], sidebar: ["skills", "education"], roleFirst: true },
+  monograph: { main: ["summary", "experience", "education", "projects", "skills", "ai"], roleFirst: true },
 };
 
 export function CVDocument({ data, design, flowSidebarInPrint = false }) {
@@ -293,7 +296,7 @@ export function CVDocument({ data, design, flowSidebarInPrint = false }) {
 
     skills: data.skills.length > 0 && (
       <Section key="skills" kind="skills" title="Technical Skills">
-        <SkillsBlock rows={data.skills} style={settings.skillsStyle} grouped={layout.groupSkills} />
+        <SkillsBlock rows={data.skills} style={settings.skillsStyle} grouped={layout.groupSkills} inSidebar={layout.sidebar?.includes("skills")} />
       </Section>
     ),
 

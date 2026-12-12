@@ -8,6 +8,9 @@ export const CV_TEMPLATES = [
   { id: "editorial", name: "Editorial", description: "Magazine-style masthead, a full-width introduction, and two columns." },
   { id: "technical", name: "Technical", description: "Skills and projects up front, with work history below." },
   { id: "professional", name: "Professional", description: "A dedicated sidebar for skills and education beside your experience." },
+  { id: "meridian", name: "Meridian", description: "A blue masthead, crisp sans-serif type, and dates aligned to the right." },
+  { id: "studio", name: "Studio", description: "Warm terracotta accents with skills and education in a right sidebar." },
+  { id: "monograph", name: "Monograph", description: "A large serif name, fine black rules, and a single reading column." },
 ];
 
 export const isTemplateId = (value) => CV_TEMPLATES.some(({ id }) => id === value);

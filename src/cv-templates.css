@@ -385,9 +385,24 @@
 
 .cv-sidebar {
   grid-area: sidebar;
-  padding: 8pt 9pt;
-  border-left: 2pt solid var(--rule);
+  align-self: start;
+  padding: 10pt 11pt;
+  border-top: 2pt solid var(--rule);
   background: #f1f5fa;
+  font-size: calc(10pt * var(--fs));
+}
+
+.cv-sidebar .cv-skill-line + .cv-skill-line {
+  margin-top: calc(6pt * var(--fs));
+}
+
+.cv-skill-groups--ruled .cv-skill-line + .cv-skill-line {
+  border-top: .5pt solid var(--rule);
+  padding-top: calc(5pt * var(--fs));
+}
+
+.cv-sidebar .cv-skill-groups dd {
+  margin: 1pt 0 0;
 }
 
 .cv-sidebar > .cv-sec:first-child,
@@ -405,26 +420,156 @@
   letter-spacing: .06em;
 }
 
-.cv-professional .cv-sidebar .cv-skills td.k {
-  width: 40%;
+.cv-root:is(.cv-meridian, .cv-studio, .cv-monograph) {
+  font-size: calc(11pt * var(--fs));
+}
+
+:is(.cv-meridian, .cv-studio, .cv-monograph) .cv-name {
+  letter-spacing: -.035em;
+  text-transform: none;
+}
+
+:is(.cv-meridian, .cv-studio, .cv-monograph) .cv-title {
+  font-size: calc(12pt * var(--fs));
+}
+
+.cv-root.cv-meridian {
+  --ink: #17253c;
+  --rule: #b3c2dd;
+  font-family: "Helvetica Neue", Arial, sans-serif;
+}
+
+.cv-meridian .cv-header {
+  padding: 12pt 14pt;
+  border-left: 4pt solid #254c9a;
+  background: #edf3ff;
+}
+
+.cv-meridian .cv-name {
+  color: #173b7d;
+  font-size: calc(34pt * var(--fs));
+}
+
+.cv-meridian .cv-contact-group {
+  margin-top: 6pt;
+}
+
+.cv-meridian .cv-sec-title {
+  color: #173b7d;
+  font-size: calc(10.5pt * var(--fs));
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.cv-meridian .cv-experience-entry .cv-entry-head:has(.cv-entry-date) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(33%);
+  gap: 8pt;
+  align-items: baseline;
+}
+
+.cv-meridian .cv-entry-date {
+  font-size: calc(10pt * var(--fs));
+  font-style: normal;
+  text-align: right;
+}
+
+.cv-meridian .cv-date-separator {
+  display: none;
+}
+
+.cv-root.cv-studio {
+  --ink: #332820;
+  --rule: #c7a48f;
+  font-family: "Trebuchet MS", Arial, sans-serif;
+}
+
+.cv-studio .cv-header {
+  padding-bottom: 8pt;
+  border-bottom: 2pt solid #91432d;
+}
+
+.cv-studio .cv-name {
+  color: #783720;
+  font-size: calc(32pt * var(--fs));
+}
+
+.cv-studio .cv-sec-title {
+  color: #783720;
+}
+
+.cv-studio .cv-sidebar-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 32%);
+  grid-template-areas: "primary sidebar";
+  gap: 8mm;
+  margin-top: calc(12pt * var(--fs) * var(--gap));
+}
+
+.cv-studio .cv-sidebar {
+  background: #f8efe8;
+}
+
+.cv-studio .cv-sidebar .cv-sec-title {
+  font-size: calc(10.5pt * var(--fs));
+}
+
+.cv-root.cv-monograph {
+  --ink: #252525;
+  --rule: #343434;
+  font-family: Arial, sans-serif;
+}
+
+.cv-monograph .cv-header {
+  border-block: .75pt solid var(--rule);
+  padding: 10pt 0 12pt;
+}
+
+.cv-monograph .cv-name,
+.cv-monograph .cv-sec-title {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+}
+
+.cv-monograph .cv-name {
+  font-size: calc(40pt * var(--fs));
+}
+
+.cv-monograph .cv-sec-title {
+  font-size: calc(15pt * var(--fs));
+}
+
+.cv-monograph .cv-rule {
+  display: none;
+}
+
+.cv-monograph .cv-entry-secondary {
+  display: block;
+}
+
+.cv-monograph .cv-entry-separator,
+.cv-monograph .cv-date-separator {
+  display: none;
 }
 
 @media print {
   .cv-executive .cv-sec-summary,
   .cv-technical .cv-sec-skills,
   .cv-professional .cv-header,
-  .cv-professional .cv-sidebar {
+  .cv-professional .cv-sidebar,
+  .cv-meridian .cv-header,
+  .cv-studio .cv-sidebar {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
 
   /* Keep long documents in ordinary page flow so independent sidebar tracks
      do not crowd or truncate the main column when the page breaks. */
-  .cv-professional.cv-print-flow .cv-sidebar-layout {
+  :is(.cv-professional, .cv-studio).cv-print-flow .cv-sidebar-layout {
     display: block;
   }
 
-  .cv-professional.cv-print-flow .cv-sidebar {
+  :is(.cv-professional, .cv-studio).cv-print-flow .cv-sidebar {
     margin-top: calc(12pt * var(--fs) * var(--gap));
   }
 }
