@@ -324,9 +324,29 @@ export async function consumeOAuthCode({ hash, clientId, redirectUri, resource, 
   return result.rows[0] ?? null;
 }
 
+// Keep MCP access independent of cookie expiry, but revocable by the approving login.
+function mcpSessionId(sessionId) {
+  return `mcp:${sessionId}`;
+}
+
+export async function createMcpSession(userId, sessionId, expiresAt) {
+  await ensureSchema();
+  const id = mcpSessionId(sessionId);
+  const result = await db().execute({
+    sql: `INSERT INTO user_sessions (id, user_id, expires_at)
+          SELECT ?, user_id, ? FROM user_sessions
+          WHERE id = ? AND user_id = ? AND expires_at > ?
+            AND user_id NOT IN (SELECT user_id FROM disabled_users)
+          ON CONFLICT(id) DO UPDATE SET expires_at = MAX(user_sessions.expires_at, excluded.expires_at)
+          WHERE user_sessions.user_id = excluded.user_id`,
+    args: [id, expiresAt, sessionId, userId, Date.now()],
+  });
+  return result.rowsAffected ? id : null;
+}
+
 export async function deleteSession(userId, sessionId) {
   await ensureSchema();
-  await db().execute({ sql: "DELETE FROM user_sessions WHERE user_id = ? AND id = ?", args: [userId, sessionId] });
+  await db().execute({ sql: "DELETE FROM user_sessions WHERE user_id = ? AND id IN (?, ?)", args: [userId, sessionId, mcpSessionId(sessionId)] });
 }
 
 export async function listUsers(adminId) {

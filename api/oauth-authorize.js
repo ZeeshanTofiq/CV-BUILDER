@@ -82,6 +82,7 @@ button:focus-visible{outline:2px solid #0f4c4c;outline-offset:3px}
 <h1>Connect ${escapeHtml(client.name)}</h1>
 <p>Signed in to CV Builder as <strong>${escapeHtml(email)}</strong>. This client is requesting permission to:</p>
 <ul>${scopes.map((scope) => `<li>${escapeHtml(oauthScopes[scope])}</li>`).join("")}</ul>
+<p>Access lasts up to 30 days, even after your browser session expires. Signing out of this session ends access early.</p>
 <p>After approval, the browser returns to <strong>${escapeHtml(callbackOrigin)}</strong>.</p>
 <form method="post" action="${route}">
 <input type="hidden" name="ticket" value="${escapeHtml(ticket)}">
